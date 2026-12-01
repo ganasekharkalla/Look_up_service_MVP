@@ -25,6 +25,9 @@ public class PhoneLookupDocument {
     @Indexed(unique = true)
     private String phoneE164;
 
+    private String status;
+    private Instant claimedAt;
+
     private Boolean valid;
     private String countryCode;
     private String callingCountryCode;

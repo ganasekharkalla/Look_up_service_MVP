@@ -18,13 +18,16 @@ public class TwilioClientConfig {
             RestClient.Builder builder,
             @Value("${twilio.base-url}") String baseUrl,
             @Value("${twilio.account-sid}") String accountSid,
-            @Value("${twilio.auth-token}") String authToken) {
+            @Value("${twilio.auth-token}") String authToken,
+            @Value("${twilio.connect-timeout-ms}") long connectTimeoutMs,
+            @Value("${twilio.read-timeout-ms}") long readTimeoutMs) {
 
         String credentials = accountSid + ":" + authToken;
         String basicAuth = Base64.getEncoder()
                 .encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
 
         return builder
+                .requestFactory(ProviderRequestFactory.create(connectTimeoutMs, readTimeoutMs))
                 .baseUrl(baseUrl)
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Basic " + basicAuth)
                 .defaultHeader(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)

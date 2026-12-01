@@ -11,8 +11,19 @@ import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.times;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,6 +39,7 @@ import com.example.phonelookup.dto.PhoneLookupRequest;
 import com.example.phonelookup.dto.PhoneLookupResponse;
 import com.example.phonelookup.dto.TwilioLookupResult;
 import com.example.phonelookup.exception.InvalidPhoneException;
+import com.example.phonelookup.exception.UpstreamProviderException;
 import com.example.phonelookup.model.PhoneLookupDocument;
 import com.example.phonelookup.repository.PhoneLookupRepository;
 
@@ -48,6 +60,9 @@ class PhoneLookupServiceTest {
     @Mock
     private MongoTemplate mongoTemplate;
 
+    @Mock
+    private LookupClaimStore lookupClaimStore;
+
     private PhoneLookupService phoneLookupService;
 
     @BeforeEach
@@ -57,7 +72,10 @@ class PhoneLookupServiceTest {
                 phoneLookupRepository,
                 twilioProxyService,
                 mongoTemplate,
-                90);
+                lookupClaimStore,
+                90,
+                2,
+                5L);
     }
 
     @Test
@@ -70,7 +88,7 @@ class PhoneLookupServiceTest {
                 .isInstanceOf(InvalidPhoneException.class)
                 .hasMessageContaining("Invalid phone number");
 
-        verifyNoInteractions(phoneLookupRepository, mongoTemplate, twilioProxyService);
+        verifyNoInteractions(phoneLookupRepository, mongoTemplate, twilioProxyService, lookupClaimStore);
     }
 
     @Test
@@ -102,6 +120,7 @@ class PhoneLookupServiceTest {
         assertThat(response.getUpdatedAt()).isEqualTo(updatedAt);
 
         verifyNoInteractions(twilioProxyService);
+        verify(lookupClaimStore, never()).tryClaimPhone(anyString(), anyInt(), anyInt());
         verify(mongoTemplate, never()).upsert(any(Query.class), any(Update.class), eq(PhoneLookupDocument.class));
     }
 
@@ -110,6 +129,7 @@ class PhoneLookupServiceTest {
         PhoneLookupRequest request = new PhoneLookupRequest("9876543210", "IN");
         when(phoneSanitizerService.sanitizeAndFormatE164("9876543210", "IN")).thenReturn(E164);
         when(phoneLookupRepository.findByPhoneE164(E164)).thenReturn(Optional.empty());
+        when(lookupClaimStore.tryClaimPhone(E164, 90, 2)).thenReturn(Optional.of(Instant.parse("2026-11-27T00:00:00Z")));
 
         TwilioLookupResult twilioResult = sampleTwilioResult();
         when(twilioProxyService.fetchPhoneDetails(E164)).thenReturn(twilioResult);
@@ -147,6 +167,7 @@ class PhoneLookupServiceTest {
                 .build();
 
         when(phoneLookupRepository.findByPhoneE164(E164)).thenReturn(Optional.of(staleDocument));
+        when(lookupClaimStore.tryClaimPhone(E164, 90, 2)).thenReturn(Optional.of(Instant.parse("2026-11-27T00:00:00Z")));
         when(twilioProxyService.fetchPhoneDetails(E164)).thenReturn(sampleTwilioResult());
 
         PhoneLookupResponse response = phoneLookupService.lookup(request);
@@ -156,6 +177,99 @@ class PhoneLookupServiceTest {
 
         verify(twilioProxyService).fetchPhoneDetails(E164);
         verify(mongoTemplate).upsert(any(Query.class), any(Update.class), eq(PhoneLookupDocument.class));
+    }
+
+    @Test
+    void lostClaimWaitsAndReturnsTheSavedRow() {
+        PhoneLookupRequest request = new PhoneLookupRequest("9876543210", "IN");
+        when(phoneSanitizerService.sanitizeAndFormatE164("9876543210", "IN")).thenReturn(E164);
+        when(lookupClaimStore.tryClaimPhone(E164, 90, 2)).thenReturn(Optional.empty());
+
+        PhoneLookupDocument inProgress = PhoneLookupDocument.builder()
+                .phoneE164(E164)
+                .status(LookupStatus.IN_PROGRESS)
+                .valid(true)
+                .updatedAt(Instant.now())
+                .build();
+        PhoneLookupDocument completed = PhoneLookupDocument.builder()
+                .phoneE164(E164)
+                .status(LookupStatus.COMPLETED)
+                .valid(true)
+                .carrierName("Airtel")
+                .createdAt(Instant.now().minus(1, ChronoUnit.MINUTES))
+                .updatedAt(Instant.now())
+                .build();
+        when(phoneLookupRepository.findByPhoneE164(E164))
+                .thenReturn(Optional.of(inProgress), Optional.of(completed));
+
+        PhoneLookupResponse response = phoneLookupService.lookup(request);
+
+        assertThat(response.getSource()).isEqualTo("DATABASE");
+        assertThat(response.getCarrierName()).isEqualTo("Airtel");
+        verifyNoInteractions(twilioProxyService);
+    }
+
+    @Test
+    void providerFailureReleasesTheClaim() {
+        PhoneLookupRequest request = new PhoneLookupRequest("9876543210", "IN");
+        Instant claimedAt = Instant.parse("2026-11-27T00:00:00Z");
+        when(phoneSanitizerService.sanitizeAndFormatE164("9876543210", "IN")).thenReturn(E164);
+        when(phoneLookupRepository.findByPhoneE164(E164)).thenReturn(Optional.empty());
+        when(lookupClaimStore.tryClaimPhone(E164, 90, 2)).thenReturn(Optional.of(claimedAt));
+        when(twilioProxyService.fetchPhoneDetails(E164))
+                .thenThrow(new UpstreamProviderException("Twilio Lookup API call failed"));
+
+        assertThatThrownBy(() -> phoneLookupService.lookup(request))
+                .isInstanceOf(UpstreamProviderException.class);
+
+        verify(lookupClaimStore).releasePhone(E164, claimedAt);
+        verify(mongoTemplate, never()).upsert(any(Query.class), any(Update.class), eq(PhoneLookupDocument.class));
+    }
+
+    @Test
+    void sameServerBurstSharesInFlightFutureWithZeroExtraMongoReads() throws Exception {
+        CountDownLatch insideTwilio = new CountDownLatch(1);
+        CountDownLatch finishTwilio = new CountDownLatch(1);
+
+        when(phoneSanitizerService.sanitizeAndFormatE164("9876543210", "IN")).thenReturn(E164);
+        when(phoneLookupRepository.findByPhoneE164(E164)).thenReturn(Optional.empty());
+        when(lookupClaimStore.tryClaimPhone(E164, 90, 2))
+                .thenReturn(Optional.of(Instant.parse("2026-11-27T00:00:00Z")));
+        when(twilioProxyService.fetchPhoneDetails(E164)).thenAnswer(invocation -> {
+            insideTwilio.countDown();
+            finishTwilio.await(5, TimeUnit.SECONDS);
+            return sampleTwilioResult();
+        });
+
+        int callers = 25;
+        ExecutorService pool = Executors.newFixedThreadPool(callers);
+        try {
+            List<Future<PhoneLookupResponse>> futures = new ArrayList<>();
+            futures.add(pool.submit(() -> phoneLookupService.lookup(new PhoneLookupRequest("9876543210", "IN"))));
+            assertThat(insideTwilio.await(5, TimeUnit.SECONDS)).isTrue();
+
+            for (int i = 1; i < callers; i++) {
+                futures.add(pool.submit(() -> phoneLookupService.lookup(new PhoneLookupRequest("9876543210", "IN"))));
+            }
+            Thread.sleep(40);
+            finishTwilio.countDown();
+
+            List<PhoneLookupResponse> responses = new ArrayList<>();
+            for (Future<PhoneLookupResponse> future : futures) {
+                responses.add(future.get(5, TimeUnit.SECONDS));
+            }
+
+            assertThat(responses).hasSize(callers);
+            assertThat(responses).extracting(PhoneLookupResponse::getCarrierName).containsOnly("Airtel");
+            assertThat(responses.stream().filter(r -> "TWILIO".equals(r.getSource())).count()).isEqualTo(1);
+            assertThat(responses.stream().filter(r -> "DATABASE".equals(r.getSource())).count()).isEqualTo(callers - 1);
+
+            verify(phoneLookupRepository, times(1)).findByPhoneE164(E164);
+            verify(lookupClaimStore, times(1)).tryClaimPhone(E164, 90, 2);
+            verify(twilioProxyService, times(1)).fetchPhoneDetails(E164);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private TwilioLookupResult sampleTwilioResult() {

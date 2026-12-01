@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import com.example.phonelookup.dto.PhoneLookupRequest;
 import com.example.phonelookup.dto.PhoneLookupResponse;
 import com.example.phonelookup.dto.TwilioLookupResult;
+import com.example.phonelookup.exception.UpstreamProviderException;
 import com.example.phonelookup.model.PhoneLookupDocument;
 import com.example.phonelookup.repository.PhoneLookupRepository;
 
@@ -23,19 +24,29 @@ public class PhoneLookupService {
     private final PhoneLookupRepository phoneLookupRepository;
     private final TwilioProxyService twilioProxyService;
     private final MongoTemplate mongoTemplate;
+    private final LookupClaimStore lookupClaimStore;
+    private final InFlightLookupCoordinator<PhoneLookupResponse> inFlight = new InFlightLookupCoordinator<>();
     private final int freshnessDays;
+    private final int claimSeconds;
+    private final long claimPollMillis;
 
     public PhoneLookupService(
             PhoneSanitizerService phoneSanitizerService,
             PhoneLookupRepository phoneLookupRepository,
             TwilioProxyService twilioProxyService,
             MongoTemplate mongoTemplate,
-            @Value("${lookup.freshness-days}") int freshnessDays) {
+            LookupClaimStore lookupClaimStore,
+            @Value("${lookup.freshness-days}") int freshnessDays,
+            @Value("${lookup.claim-seconds}") int claimSeconds,
+            @Value("${lookup.claim-poll-millis}") long claimPollMillis) {
         this.phoneSanitizerService = phoneSanitizerService;
         this.phoneLookupRepository = phoneLookupRepository;
         this.twilioProxyService = twilioProxyService;
         this.mongoTemplate = mongoTemplate;
+        this.lookupClaimStore = lookupClaimStore;
         this.freshnessDays = freshnessDays;
+        this.claimSeconds = claimSeconds;
+        this.claimPollMillis = claimPollMillis;
     }
 
     public PhoneLookupResponse lookup(PhoneLookupRequest request) {
@@ -43,10 +54,43 @@ public class PhoneLookupService {
                 request.getPhoneNumber(),
                 request.getDefaultRegion());
 
-        return phoneLookupRepository.findByPhoneE164(e164)
-                .filter(this::isFresh)
-                .map(doc -> toResponse(doc, "DATABASE"))
-                .orElseGet(() -> fetchFromTwilioAndUpsert(e164));
+        return inFlight.execute(
+                e164,
+                () -> lookupAsLeader(e164),
+                this::asDatabaseCopy,
+                claimSeconds,
+                "phone");
+    }
+
+    private PhoneLookupResponse lookupAsLeader(String e164) {
+        Instant deadline = Instant.now().plusSeconds(claimSeconds);
+
+        while (Instant.now().isBefore(deadline)) {
+            PhoneLookupDocument existing = phoneLookupRepository.findByPhoneE164(e164).orElse(null);
+            if (isReady(existing)) {
+                return toResponse(existing, "DATABASE");
+            }
+            var claim = lookupClaimStore.tryClaimPhone(e164, freshnessDays, claimSeconds);
+            if (claim.isPresent()) {
+                try {
+                    return fetchFromTwilioAndUpsert(e164);
+                } catch (RuntimeException ex) {
+                    lookupClaimStore.releasePhone(e164, claim.get());
+                    throw ex;
+                }
+            }
+            pause();
+        }
+        throw new UpstreamProviderException("Timed out waiting for phone lookup: " + e164);
+    }
+
+    private boolean isReady(PhoneLookupDocument document) {
+        if (document == null || document.getValid() == null) {
+            return false;
+        }
+        String status = document.getStatus();
+        boolean finished = status == null || LookupStatus.COMPLETED.equals(status);
+        return finished && isFresh(document);
     }
 
     private boolean isFresh(PhoneLookupDocument document) {
@@ -72,6 +116,8 @@ public class PhoneLookupService {
                 .set("lineType", twilioResult.getLineType())
                 .set("carrierName", twilioResult.getCarrierName())
                 .set("rawTwilioPayload", twilioResult.getRawTwilioPayload())
+                .set("status", LookupStatus.COMPLETED)
+                .unset("claimedAt")
                 .set("updatedAt", now)
                 .setOnInsert("createdAt", now);
 
@@ -91,6 +137,15 @@ public class PhoneLookupService {
                 .build();
     }
 
+    private void pause() {
+        try {
+            Thread.sleep(Math.max(1, claimPollMillis));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new UpstreamProviderException("Interrupted while waiting for phone lookup", ex);
+        }
+    }
+
     private PhoneLookupResponse toResponse(PhoneLookupDocument document, String source) {
         return PhoneLookupResponse.builder()
                 .phoneE164(document.getPhoneE164())
@@ -103,6 +158,21 @@ public class PhoneLookupService {
                 .source(source)
                 .createdAt(document.getCreatedAt())
                 .updatedAt(document.getUpdatedAt())
+                .build();
+    }
+
+    private PhoneLookupResponse asDatabaseCopy(PhoneLookupResponse original) {
+        return PhoneLookupResponse.builder()
+                .phoneE164(original.getPhoneE164())
+                .valid(original.getValid())
+                .countryCode(original.getCountryCode())
+                .callingCountryCode(original.getCallingCountryCode())
+                .nationalFormat(original.getNationalFormat())
+                .lineType(original.getLineType())
+                .carrierName(original.getCarrierName())
+                .source("DATABASE")
+                .createdAt(original.getCreatedAt())
+                .updatedAt(original.getUpdatedAt())
                 .build();
     }
 }

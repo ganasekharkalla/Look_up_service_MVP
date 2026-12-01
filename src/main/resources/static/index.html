@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contact lookup</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f1ea;
+      --card: #fffdf8;
+      --ink: #1c1915;
+      --muted: #6b645b;
+      --line: #e4ddd2;
+      --accent: #0f6e56;
+      --accent-ink: #ffffff;
+      --bad: #9b2c2c;
+      --ok: #0f6e56;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+
+    main {
+      width: min(640px, calc(100% - 32px));
+      margin: 48px auto;
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      font-size: 28px;
+      font-weight: 650;
+      letter-spacing: -0.03em;
+    }
+
+    .hint {
+      margin: 0 0 24px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    form, .panel {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 18px;
+    }
+
+    form + form {
+      margin-top: 16px;
+    }
+
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    .row {
+      display: flex;
+      gap: 10px;
+    }
+
+    input {
+      flex: 1;
+      min-width: 0;
+      height: 44px;
+      padding: 0 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font-size: 16px;
+      background: #fff;
+      color: var(--ink);
+    }
+
+    input:focus {
+      outline: 2px solid #b7ddd2;
+      border-color: var(--accent);
+    }
+
+    button {
+      height: 44px;
+      padding: 0 18px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-size: 15px;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+
+    .status {
+      min-height: 22px;
+      margin: 14px 2px 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    .status.error { color: var(--bad); }
+
+    .panel {
+      margin-top: 16px;
+    }
+
+    .panel[hidden] { display: none; }
+
+    .panel h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      font-weight: 650;
+    }
+
+    dl {
+      margin: 0;
+      display: grid;
+      grid-template-columns: 160px 1fr;
+      gap: 8px 12px;
+    }
+
+    dt {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    dd {
+      margin: 0;
+      font-size: 15px;
+      word-break: break-word;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 650;
+    }
+
+    .badge.ok { background: #e5f5ef; color: var(--ok); }
+    .badge.bad { background: #fde8e8; color: var(--bad); }
+
+    @media (max-width: 520px) {
+      .row { flex-direction: column; }
+      button { width: 100%; }
+      dl { grid-template-columns: 1fr; gap: 2px 0; }
+      dd { margin-bottom: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Contact lookup</h1>
+    <p class="hint">Enter a mobile number or an email. Results appear on this page.</p>
+
+    <form id="phone-form">
+      <label for="phone">Mobile number</label>
+      <div class="row">
+        <input
+          id="phone"
+          name="phoneNumber"
+          type="tel"
+          inputmode="tel"
+          autocomplete="tel"
+          placeholder="9876543210 or +919876543210"
+          required
+        >
+        <button type="submit">Look up</button>
+      </div>
+    </form>
+    <p id="phone-status" class="status" role="status"></p>
+    <section id="phone-result" class="panel" hidden>
+      <h2>Phone result</h2>
+      <dl id="phone-fields"></dl>
+    </section>
+
+    <form id="email-form">
+      <label for="email">Email</label>
+      <div class="row">
+        <input
+          id="email"
+          name="email"
+          type="email"
+          autocomplete="email"
+          placeholder="name@gmail.com"
+          required
+        >
+        <button type="submit">Look up</button>
+      </div>
+    </form>
+    <p id="email-status" class="status" role="status"></p>
+    <section id="email-result" class="panel" hidden>
+      <h2>Email result</h2>
+      <dl id="email-fields"></dl>
+    </section>
+  </main>
+
+  <script>
+    const phoneLabels = [
+      ["phoneE164", "E.164 number"],
+      ["valid", "Valid"],
+      ["countryCode", "Country"],
+      ["callingCountryCode", "Calling code"],
+      ["nationalFormat", "National format"],
+      ["lineType", "Line type"],
+      ["carrierName", "Carrier"],
+      ["source", "Source"],
+      ["createdAt", "Created"],
+      ["updatedAt", "Updated"]
+    ];
+
+    const emailLabels = [
+      ["email", "Email"],
+      ["valid", "Valid"],
+      ["verdict", "Verdict"],
+      ["localPart", "Local part"],
+      ["domain", "Domain"],
+      ["provider", "Provider"],
+      ["freeProvider", "Free provider"],
+      ["disposable", "Disposable"],
+      ["roleAccount", "Role account"],
+      ["mxFound", "MX found"],
+      ["source", "Source"],
+      ["createdAt", "Created"],
+      ["updatedAt", "Updated"]
+    ];
+
+    bindLookup({
+      form: document.getElementById("phone-form"),
+      input: document.getElementById("phone"),
+      status: document.getElementById("phone-status"),
+      result: document.getElementById("phone-result"),
+      fields: document.getElementById("phone-fields"),
+      labels: phoneLabels,
+      endpoint: "/api/v1/lookup/phone",
+      bodyKey: "phoneNumber",
+      emptyMessage: "Enter a mobile number."
+    });
+
+    bindLookup({
+      form: document.getElementById("email-form"),
+      input: document.getElementById("email"),
+      status: document.getElementById("email-status"),
+      result: document.getElementById("email-result"),
+      fields: document.getElementById("email-fields"),
+      labels: emailLabels,
+      endpoint: "/api/v1/lookup/email",
+      bodyKey: "email",
+      emptyMessage: "Enter an email address."
+    });
+
+    function bindLookup(config) {
+      config.form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const value = config.input.value.trim();
+        const button = config.form.querySelector("button");
+        if (!value) {
+          showError(config, config.emptyMessage);
+          return;
+        }
+
+        button.disabled = true;
+        config.status.className = "status";
+        config.status.textContent = "Looking up…";
+        config.result.hidden = true;
+
+        try {
+          const response = await fetch(config.endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ [config.bodyKey]: value })
+          });
+          const body = await response.json();
+          if (!response.ok) {
+            showError(config, body.message || body.error || "Lookup failed.");
+            return;
+          }
+          renderResult(config, body);
+          config.status.textContent = "";
+        } catch (error) {
+          showError(config, "Could not reach the backend. Is the app running on this host?");
+        } finally {
+          button.disabled = false;
+        }
+      });
+    }
+
+    function showError(config, message) {
+      config.status.className = "status error";
+      config.status.textContent = message;
+      config.result.hidden = true;
+    }
+
+    function renderResult(config, body) {
+      config.fields.replaceChildren();
+      for (const [key, label] of config.labels) {
+        const dt = document.createElement("dt");
+        dt.textContent = label;
+        const dd = document.createElement("dd");
+        dd.append(formatValue(key, body[key]));
+        config.fields.append(dt, dd);
+      }
+      config.result.hidden = false;
+    }
+
+    function formatValue(key, value) {
+      if (value === null || value === undefined || value === "") {
+        return document.createTextNode("—");
+      }
+      if (typeof value === "boolean") {
+        const bad = (key === "disposable" || key === "roleAccount")
+          ? value
+          : (key === "valid" || key === "mxFound") && !value;
+        const badge = document.createElement("span");
+        badge.className = "badge " + (bad ? "bad" : "ok");
+        badge.textContent = value ? "Yes" : "No";
+        return badge;
+      }
+      if (key === "createdAt" || key === "updatedAt") {
+        const date = new Date(value);
+        return document.createTextNode(Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString());
+      }
+      return document.createTextNode(String(value));
+    }
+  </script>
+</body>
+</html>

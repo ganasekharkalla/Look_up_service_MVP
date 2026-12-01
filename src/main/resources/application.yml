@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: 8082
   tomcat:
     threads:
       max: 300
@@ -11,9 +11,19 @@ spring:
       auto-index-creation: true
 
 twilio:
-  base-url: ${TWILIO_BASE_URL:http://localhost:8080}
+  base-url: ${TWILIO_BASE_URL:http://localhost:8082}
   account-sid: ${TWILIO_ACCOUNT_SID:test_sid}
   auth-token: ${TWILIO_AUTH_TOKEN:test_token}
+  connect-timeout-ms: ${TWILIO_CONNECT_TIMEOUT_MS:2000}
+  read-timeout-ms: ${TWILIO_READ_TIMEOUT_MS:5000}
+
+mail:
+  base-url: ${MAIL_BASE_URL:http://localhost:8082}
+  connect-timeout-ms: ${MAIL_CONNECT_TIMEOUT_MS:2000}
+  read-timeout-ms: ${MAIL_READ_TIMEOUT_MS:5000}
 
 lookup:
   freshness-days: 90
+  email-freshness-days: 60
+  claim-seconds: 30
+  claim-poll-millis: 200
