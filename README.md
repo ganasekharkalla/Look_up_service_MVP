@@ -1,211 +1,122 @@
-# Phone Lookup API
+# Twilio Lookup Service
 
-Synchronous phone lookup for internal callers. The service normalizes a number to E.164, validates it locally, and returns a cached MongoDB result when that result is less than 90 days old. On a cache miss or a stale row it calls Twilio Lookup and stores the response.
+A Spring Boot service that checks a phone number or an email address. It validates the input locally, reads the stored result from MongoDB, and calls the provider only when there is no fresh record.
 
-Stack: Java 17, Spring Boot 3.4, MongoDB 7, libphonenumber 8.13.50.
+This is the single-request architecture, plus a synchronous batch endpoint for 10 to 20 phone numbers. The phone provider is Veriphone when the `real-provider` profile is active, and a Twilio-shaped mock otherwise.
 
-## Architecture
+## Features
+
+- Endpoints: `POST /api/v1/lookups/phone`, `POST /api/v1/lookups/email`, and batch phone lookup at `POST /api/v1/lookups/phones` (JSON) or `POST /api/v1/lookups/phones/upload` (a `.csv` or `.txt` file).
+- Batch lookup: 10 to 20 numbers per request, processed in order. Each number gets its own outcome, so one failed number does not fail the batch.
+- Local validation before any remote call. Phone numbers go through libphonenumber and are normalized to E.164. Emails are trimmed and lowercased. Invalid input returns `400` and nothing is stored.
+- MongoDB persistence, one document per identity (`phone_lookups`, `email_lookups`). A record is fresh for `lookup.staleness-ttl-days` (30 by default).
+- Provider calls only on a miss or a stale record. The phone provider is Veriphone under the `real-provider` profile, and a Twilio-shaped mock otherwise. The email provider is still a mock, behind an interface that a SendGrid client will implement.
+- Timeout and retry on every provider call: exponential backoff with jitter, and only transient failures are retried.
+- Stale fallback: if the provider fails and an older record exists, that record is returned with `stale=true`.
+- In-process per-key lock, so concurrent requests for the same number or email trigger one provider call.
+- One JSON error shape (`ApiError`) for every failure.
+- Simple test pages at `/`, `/phone`, `/email` and `/batch`, plus Actuator `health` and `info`.
+
+## Request flow
 
 ```mermaid
 flowchart TD
-    caller([Internal caller])
-    api[Phone Lookup API<br/>clean and validate E.164]
-    db[(MongoDB<br/>phone_lookups)]
-    twilio[Twilio Lookup API]
-    result([Response])
-
-    caller -->|1. POST phone number| api
-    api -->|Invalid| result
-    api -->|2. Valid: read by phoneE164| db
-    db -->|Found and updated within 90 days| result
-    db -->|3. Missing or older than 90 days| twilio
-    twilio -->|4. Upsert and set updatedAt| db
-    twilio -->|5. Return fresh result| result
+    caller[Client] --> validate[LocalValidation]
+    validate -->|invalid| bad[400BadRequest]
+    validate -->|valid| normalize[Normalize]
+    normalize --> db[(MongoDB)]
+    db -->|fresh record| ok[200 source=DATABASE]
+    db -->|missing or stale| provider[ProviderWithTimeoutAndRetry]
+    provider -->|success| save[SaveRecord]
+    save --> ok2[200 source=PROVIDER]
+    provider -->|failure, older record| stale[200 stale=true]
+    provider -->|failure, no record| err[502 or 503]
 ```
-
-`source` on the response tells you which path answered:
-
-| source | Meaning |
-|---|---|
-| `DATABASE` | Fresh row from `phone_lookups`. Twilio was not called. |
-| `TWILIO` | Twilio was called and the row was upserted. |
-
-A failed Twilio call returns HTTP 502 and does not refresh `updatedAt`. There is no retry.
-
-## Request path
-
-`POST /api/v1/lookup/phone`
-
-```json
-{
-  "phoneNumber": "9876543210",
-  "defaultRegion": "IN"
-}
-```
-
-`phoneNumber` is required. `defaultRegion` is optional and defaults to `IN`.
-
-1. **Normalize.** Trim the value, drop a trailing extension (`ext 12`, `x22`), remove spaces, dashes, dots, and brackets, and turn a leading `00` into `+`.
-2. **Choose the country.** A number that starts with `+` keeps the country code in the number. libphonenumber does not let `defaultRegion` override it. A number with no country code is parsed in `defaultRegion`.
-3. **Validate locally.** `PhoneNumberUtil.isValidNumber` checks the numbering plan: length and assigned prefix. This is not a live line check. A failure is HTTP 400 and neither MongoDB nor Twilio is called.
-4. **Cache read.** Look up `phoneE164`. A row is fresh when `updatedAt` is within `lookup.freshness-days` (90).
-5. **Twilio.** `GET /v2/PhoneNumbers/{e164}?Fields=line_type_intelligence` with HTTP Basic auth. The mapped fields are upserted on `phoneE164`. `createdAt` is set only on the first insert.
-
-Examples:
-
-| Input | Region | Result |
-|---|---|---|
-| `9876543210` | `IN` or blank | `+919876543210` |
-| `+91 98765 43210` | `US` | `+919876543210`. The `+91` wins. |
-| `9876543210` | `US` | 400. No country code, so it is parsed as a US number and does not match the US plan. |
-| `+1 415 555 2671` | `IN` | `+14155552671`. The `+1` wins. |
-| `not-a-phone` | `IN` | 400. |
-
-`valid` in the response is Twilio's flag for a number that already passed local validation. It means the number fits the provider's data for that range. It does not prove the line is active.
 
 ## API
 
-### Success, HTTP 200
+| Endpoint | Request body |
+| --- | --- |
+| `POST /api/v1/lookups/phone` | `phoneNumber` (required), `countryCode` (optional, two-letter ISO) |
+| `POST /api/v1/lookups/email` | `email` (required) |
+| `POST /api/v1/lookups/phones` | `numbers`: a list of 10 to 20 objects, each with `phoneNumber` (required) and `countryCode` (optional) |
+| `POST /api/v1/lookups/phones/upload` | multipart `file`: a `.csv` or `.txt` with 10 to 20 lines, each `number` or `number,region` |
 
-```json
-{
-  "phoneE164": "+919876543210",
-  "valid": true,
-  "countryCode": "IN",
-  "callingCountryCode": "91",
-  "nationalFormat": "098765 43210",
-  "lineType": "mobile",
-  "carrierName": "Airtel",
-  "source": "TWILIO",
-  "createdAt": "2026-11-24T08:30:19Z",
-  "updatedAt": "2026-11-24T08:30:19Z"
-}
-```
-
-### Errors
-
-| HTTP | When |
-|---|---|
-| 400 | Blank number, unparseable number, or number that fails the numbering plan. |
-| 502 | Twilio is unreachable, returns an empty body, or returns an HTTP error. |
-
-```json
-{
-  "timestamp": "2026-11-24T10:00:00Z",
-  "status": 400,
-  "error": "Bad Request",
-  "message": "Invalid phone number: 9876543210"
-}
-```
-
-## Database schema
-
-Database: `phone_lookup_db`  
-Collection: `phone_lookups`  
-Index: unique on `phoneE164` (`spring.data.mongodb.auto-index-creation=true`)
-
-MongoDB does not enforce a JSON schema. The document shape is `PhoneLookupDocument`.
-
-```json
-{
-  "_id": "ObjectId",
-  "phoneE164": "+919876543210",
-  "valid": true,
-  "countryCode": "IN",
-  "callingCountryCode": "91",
-  "nationalFormat": "098765 43210",
-  "lineType": "mobile",
-  "carrierName": "Airtel",
-  "rawTwilioPayload": {},
-  "createdAt": "ISODate",
-  "updatedAt": "ISODate"
-}
-```
-
-| Field | Source | Notes |
-|---|---|---|
-| `phoneE164` | libphonenumber | Cache key. Unique. |
-| `valid`, `countryCode`, `callingCountryCode`, `nationalFormat` | Twilio | Copied from the Lookup response. |
-| `lineType`, `carrierName` | Twilio `line_type_intelligence` | Carrier is the provider value, not a value chosen by this service. |
-| `rawTwilioPayload` | Twilio | Full JSON body. |
-| `createdAt` | This service | Set on first insert only. |
-| `updatedAt` | This service | Freshness clock. Refreshed only after a successful Twilio call. |
-
-Rows older than 90 days stay in the collection. The next lookup refreshes them. There is no TTL index.
-
-## Configuration
-
-`src/main/resources/application.yml`
-
-| Property | Default | Purpose |
-|---|---|---|
-| `server.port` | `8080` | HTTP port. |
-| `spring.data.mongodb.uri` | `mongodb://localhost:27017/phone_lookup_db` | MongoDB. Pool size 100. |
-| `twilio.base-url` | `https://lookups.twilio.com` | Override with `TWILIO_BASE_URL`. |
-| `twilio.account-sid` | `test_sid` | Override with `TWILIO_ACCOUNT_SID`. |
-| `twilio.auth-token` | `test_token` | Override with `TWILIO_AUTH_TOKEN`. |
-| `lookup.freshness-days` | `90` | Cache window. |
-
-Put real credentials in the environment, not in the YAML file:
+A batch returns `count` and `results`, one entry per input in the same order. Each entry has `input`, `outcome` (`SUCCESS` or `ERROR`), and `status`. A `SUCCESS` entry carries `lookup`, the same object the single endpoint returns. An `ERROR` entry carries `message`. Its `status` is 400 for a bad number, 502 for a permanent provider failure, or 503 for a transient one. Provider failures use fixed messages, so no raw provider text reaches the client. A batch that is the wrong size or has an unsupported file type is rejected as a whole with 400.
 
 ```bash
-export TWILIO_ACCOUNT_SID="your_sid"
-export TWILIO_AUTH_TOKEN="your_token"
+curl -X POST http://localhost:8080/api/v1/lookups/phones/upload -F "file=@numbers.csv"
 ```
 
-For local development without Twilio, point the client at the in-app mock. The mock is active on every profile except `prod` and returns a random carrier from a fixed list. That carrier is not a live operator lookup.
+| Status | When |
+| --- | --- |
+| `200` | Lookup succeeded, including a provider verdict of invalid. `source` is `DATABASE` or `PROVIDER`, and `stale` is `true` when an older record was returned because the provider failed. |
+| `400` | Bean validation failed, the body is malformed, or the number or email does not normalize. |
+| `502` | Permanent provider error and no stored record. |
+| `503` | Transient provider error after retries and no stored record. |
+| `500` | Anything else. |
 
 ```bash
-export TWILIO_BASE_URL="http://127.0.0.1:8080"
-```
-
-## Run
-
-Requirements: JDK 17 and Maven. This machine also has a Java 21 runtime on `PATH`. Maven must use JDK 17 or compilation fails with `release version 17 not supported`.
-
-```bash
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-export PATH="$JAVA_HOME/bin:$PATH"
-
-docker compose up -d
-mvn test
-mvn spring-boot:run
-```
-
-`docker-compose.yml` starts MongoDB 7 only, published on port `27017`. The API runs on the host.
-
-```bash
-curl -s -X POST http://localhost:8080/api/v1/lookup/phone \
+curl -X POST http://localhost:8080/api/v1/lookups/phone \
   -H "Content-Type: application/json" \
-  -d '{"phoneNumber":"9876543210","defaultRegion":"IN"}'
+  -d '{"phoneNumber": "+14159929960"}'
 ```
 
-Call the same number again. The second response should have `"source": "DATABASE"`.
+The response carries `normalizedNumber`, `status`, `source`, `valid`, `callingCountryCode`, `countryCode`, `nationalFormat`, `validationErrors`, `lineType`, `carrier`, `mobile`, `packages`, `stale` and `checkedAt`. The email response carries `normalizedEmail`, `status`, `source`, `verdict`, `score`, `local`, `host`, `suggestion`, `checks`, `stale` and `checkedAt`. Errors use `timestamp`, `status`, `error`, `message` and `path`.
 
-## Project layout
+## Implementation
 
-```text
-src/main/java/com/example/phonelookup
-  controller/PhoneLookupController.java    POST /api/v1/lookup/phone
-  controller/MockTwilioController.java     local Twilio stand-in, profile !prod
-  service/PhoneSanitizerService.java       clean, parse, E.164
-  service/PhoneLookupService.java          cache-aside
-  service/TwilioProxyService.java          one Twilio GET, no retry
-  model/PhoneLookupDocument.java           phone_lookups
-```
+Java 17, Spring Boot 4.2.0, Maven, Spring Data MongoDB, libphonenumber 9.0.44, Testcontainers.
 
-## Tests
+| Package (`com.twilio.lookup`) | Contents |
+| --- | --- |
+| `controller` | `PhoneLookupController`, `EmailLookupController`, `PhoneBatchController` |
+| `service` | `PhoneLookupService`, `EmailLookupService`, `PhoneBatchService`, `StalenessPolicy`, `KeyLock`, `PhoneResponseAssembler` |
+| `util` | `PhoneNormalizer`, `EmailNormalizer` |
+| `model`, `repository` | Mongo documents and repositories |
+| `provider` | Provider interfaces, mock providers, mappers, `ResilientCall` (timeout and retry); `provider/phone/veriphone` holds the Veriphone provider, its mapper, and the local mock |
+| `exception` | Provider and lookup exceptions, `GlobalExceptionHandler` |
+| `dto`, `config` | Request and response DTOs, `ApiError`, configuration properties |
+
+Settings are in [application.properties](src/main/resources/application.properties): `lookup.staleness-ttl-days`, `provider.timeout-ms`, `provider.retry.*`, `provider.mock.*` (failure rates and latency of the mock provider) and `veriphone.*`.
+
+Veriphone settings come from the environment, with placeholders in `application.properties`:
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `VERIPHONE_BASE_URL` | `https://api.veriphone.io` | Veriphone API base URL. Point it at `http://127.0.0.1:8080` to use the local mock. |
+| `VERIPHONE_API_KEY` | empty | Bearer token. Never commit it. |
+| `MONGODB_URI` | local `lookup_local` database | MongoDB connection string. |
+
+Veriphone is active only with the `real-provider` profile. The local Veriphone stand-in is active only with `veriphone-mock`, so it never runs by accident:
 
 ```bash
-mvn test
+# Real Veriphone
+VERIPHONE_API_KEY="your_key" SPRING_PROFILES_ACTIVE=real-provider ./mvnw spring-boot:run
+
+# Local Veriphone stand-in, no key needed
+SPRING_PROFILES_ACTIVE=real-provider,veriphone-mock VERIPHONE_BASE_URL=http://127.0.0.1:8080 ./mvnw spring-boot:run
 ```
 
-`PhoneLookupServiceTest` covers an invalid number, a fresh cache hit, a cache miss, and a stale row. The sanitizer and Twilio client are mocked in that test. MongoDB is not required for `mvn test`.
+Veriphone returns less data than the Twilio-shaped response. It has no line status, SIM swap, caller name, call forwarding, reassigned-number or SMS-pumping data, so those fields stay null when Veriphone is the provider. A Veriphone reply with `status` other than `success` is treated as a permanent provider error, which gives 502.
 
-## MVP limits
+## Getting started
 
-- One number per request.
-- One Twilio attempt. Transport and HTTP failures become 502.
-- The local mock picks a carrier at random. Use it to exercise the cache, not to judge the real operator.
-- Two concurrent cache misses for a new number can both call Twilio. The unique index still keeps a single document.
-- `createdAt` stored in MongoDB is the original insert time. The HTTP body of a refresh currently reports `createdAt` as the refresh time.
+Requirements: Java 17 and Docker. Use the bundled `./mvnw`, so no local Maven is needed.
+
+```bash
+# Run against a local MongoDB (override the default URI if needed)
+MONGODB_URI="mongodb://localhost:27017/lookup_local" ./mvnw spring-boot:run
+
+# Build and run all tests (Docker must be running; Testcontainers starts mongo:8.0)
+./mvnw clean verify
+```
+
+Then open `http://localhost:8080/`, or check `http://localhost:8080/actuator/health`.
+
+## Documentation
+
+- [docs/DESIGN.md](docs/DESIGN.md): design background, provider request and response details, storage model, error handling, developer guide, and the future cache and queue-based large-file batch designs.
+- [docs/UNSUPPORTED_PACKAGES.md](docs/UNSUPPORTED_PACKAGES.md): how a requested data package that Twilio cannot provide (for example, an unsupported country) is stored and reported, and how to verify it.
+- [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md): build contracts and ownership for the four-member team.
+- [AGENTS.md](AGENTS.md): instructions for each member's coding agent.

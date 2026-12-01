@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Look up 10 to 20 phone numbers from a .csv or .txt file.">
+<meta name="application-name" content="Lookup service">
+<meta name="theme-color" content="#2f5bea">
+<meta name="color-scheme" content="light">
+<meta name="robots" content="noindex, nofollow">
+<title>Batch phone lookup</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f5f6f8; margin: 0; padding: 2rem 1rem; color: #1b1d22; }
+  main { max-width: 56rem; margin: 0 auto; background: #fff; border: 1px solid #c8ccd4; border-radius: 10px; padding: 1.5rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 1rem; }
+  p { line-height: 1.5; }
+  .hint { color: #5c6b7a; font-size: 0.9rem; }
+  form { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
+  button { justify-self: start; padding: 0.5rem 1rem; border: 0; border-radius: 6px; background: #2f5bea; color: #fff; font-size: 1rem; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: wait; }
+  .panel { border: 1px solid #c8ccd4; border-radius: 8px; padding: 1rem; margin-top: 1rem; }
+  .error { background: #fdecec; color: #8d2b2b; border-color: #f3c7c7; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  th, td { padding: 0.4rem; border-bottom: 1px solid #e3e7ed; text-align: left; vertical-align: top; }
+  a { color: #2f5bea; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Batch phone lookup</h1>
+  <p>Upload a .csv or .txt file with 10 to 20 lines. Each line is a number, optionally followed by a comma and a
+     two-letter region, for example <code>9876543210,IN</code> or <code>+14155552671</code>. A header row
+     <code>phone,region</code> is ignored, and so are blank lines and lines starting with <code>#</code>.</p>
+  <p class="hint">A line with neither a country code nor a region is rejected without a lookup. Each number gets its
+     own outcome, so one bad number does not fail the batch. Other file types are rejected.</p>
+
+  <form id="batch-form">
+    <label for="batch-file">Number file</label>
+    <input id="batch-file" name="file" type="file" accept=".csv,.txt,text/csv,text/plain" required>
+    <button id="batch-submit" type="submit">Upload and look up</button>
+  </form>
+
+  <p><a href="/">Back to the lookup service</a></p>
+  <section id="batch-result" class="panel" hidden aria-live="polite"></section>
+</main>
+<script>
+  const form = document.getElementById("batch-form");
+  const submit = document.getElementById("batch-submit");
+  const result = document.getElementById("batch-result");
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const file = document.getElementById("batch-file").files[0];
+    const body = new FormData();
+    body.append("file", file);
+
+    submit.disabled = true;
+    result.hidden = false;
+    result.className = "panel";
+    result.textContent = "Looking up the file.";
+
+    try {
+      const response = await fetch("/api/v1/lookups/phones/upload", { method: "POST", body });
+      const data = await response.json();
+      if (!response.ok) {
+        showError(data.error || "Batch rejected", data.message || "The file was not accepted.");
+      } else {
+        showBatch(data);
+      }
+    } catch (error) {
+      showError("Request failed", "The batch request did not complete.");
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  function showError(title, message) {
+    result.className = "panel error";
+    result.replaceChildren();
+    const strong = document.createElement("strong");
+    strong.textContent = title;
+    const detail = document.createElement("p");
+    detail.textContent = message;
+    result.append(strong, detail);
+  }
+
+  function showBatch(data) {
+    result.className = "panel";
+    result.replaceChildren();
+    const heading = document.createElement("h2");
+    heading.textContent = data.count + " numbers";
+    result.append(heading);
+
+    const table = document.createElement("table");
+    const head = document.createElement("tr");
+    ["Input", "Outcome", "Status", "E.164", "Valid", "Line type", "Carrier", "Source", "Message"].forEach((label) => {
+      const cell = document.createElement("th");
+      cell.textContent = label;
+      head.append(cell);
+    });
+    table.append(head);
+
+    (data.results || []).forEach((item) => {
+      const lookup = item.lookup || {};
+      const row = document.createElement("tr");
+      [
+        item.input,
+        item.outcome,
+        item.status,
+        lookup.normalizedNumber,
+        lookup.valid,
+        lookup.lineType,
+        lookup.carrier,
+        lookup.source,
+        item.message
+      ].forEach((value) => {
+        const cell = document.createElement("td");
+        cell.textContent = value === null || value === undefined || value === "" ? "—" : String(value);
+        row.append(cell);
+      });
+      table.append(row);
+    });
+    result.append(table);
+  }
+</script>
+</body>
+</html>
