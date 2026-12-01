@@ -118,5 +118,4 @@ Then open `http://localhost:8080/`, or check `http://localhost:8080/actuator/hea
 
 - [docs/DESIGN.md](docs/DESIGN.md): design background, provider request and response details, storage model, error handling, developer guide, and the future cache and queue-based large-file batch designs.
 - [docs/UNSUPPORTED_PACKAGES.md](docs/UNSUPPORTED_PACKAGES.md): how a requested data package that Twilio cannot provide (for example, an unsupported country) is stored and reported, and how to verify it.
-- [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md): build contracts and ownership for the four-member team.
-- [AGENTS.md](AGENTS.md): instructions for each member's coding agent.
+- [AGENTS.md](AGENTS.md): instructions for coding agents.
