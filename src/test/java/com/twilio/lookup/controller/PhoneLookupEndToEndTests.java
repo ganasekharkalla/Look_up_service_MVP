@@ -32,7 +32,8 @@ class PhoneLookupEndToEndTests extends AbstractMongoIntegrationTest {
 
 	@Test
 	void providerCallThenDatabaseHit() throws Exception {
-		String body = "{\"phoneNumber\":\"(415) 992-9960\",\"countryCode\":\"US\"}";
+		String body = "{\"phoneNumber\":\"(415) 992-9960\",\"countryCode\":\"US\","
+				+ "\"fields\":[\"line_type_intelligence\",\"sms_pumping_risk\"]}";
 
 		postJson(body).andExpect(status().isOk())
 				.andExpect(jsonPath("$.normalizedNumber").value("+14159929960"))
@@ -44,17 +45,18 @@ class PhoneLookupEndToEndTests extends AbstractMongoIntegrationTest {
 				.andExpect(jsonPath("$.countryCode").value("US"))
 				.andExpect(jsonPath("$.packages[0]").value("line_type_intelligence"))
 				.andExpect(jsonPath("$.lineTypeIntelligence.type").value("mobile"))
-				.andExpect(jsonPath("$.lineStatus.status").value("active"))
-				.andExpect(jsonPath("$.callerName.callerType").value("CONSUMER"))
-				.andExpect(jsonPath("$.simSwap.lastSimSwap.swappedPeriod").value("PT24H"))
-				.andExpect(jsonPath("$.reassignedNumber.isNumberReassigned").value("false"))
 				.andExpect(jsonPath("$.smsPumpingRisk.carrierRiskCategory").value("low"))
-				.andExpect(jsonPath("$.phoneNumberQualityScore.score").exists());
+				// Packages that were not requested are not returned.
+				.andExpect(jsonPath("$.lineStatus").doesNotExist())
+				.andExpect(jsonPath("$.callerName").doesNotExist())
+				.andExpect(jsonPath("$.simSwap").doesNotExist())
+				.andExpect(jsonPath("$.reassignedNumber").doesNotExist())
+				.andExpect(jsonPath("$.phoneNumberQualityScore").doesNotExist());
 
+		// A Basic lookup is served from the record just saved, and keeps the packages it holds.
 		postJson("{\"phoneNumber\":\"+14159929960\"}").andExpect(status().isOk())
 				.andExpect(jsonPath("$.source").value("DATABASE"))
-				.andExpect(jsonPath("$.simSwap.lastSimSwap.swappedPeriod").value("PT24H"))
-				.andExpect(jsonPath("$.callerName.callerType").value("CONSUMER"))
+				.andExpect(jsonPath("$.lineType").value("mobile"))
 				.andExpect(jsonPath("$.stale").value(false));
 	}
 
@@ -69,6 +71,27 @@ class PhoneLookupEndToEndTests extends AbstractMongoIntegrationTest {
 	@Test
 	void missingFieldIs400() throws Exception {
 		postJson("{}").andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
+	}
+
+	@Test
+	void fieldsAreAcceptedAsAnArray() throws Exception {
+		postJson("{\"phoneNumber\":\"+14159929960\",\"fields\":[\"sms_pumping_risk\",\"line_type_intelligence\"]}")
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.source").value("PROVIDER"))
+				.andExpect(jsonPath("$.smsPumpingRisk.carrierRiskCategory").value("low"));
+
+		// An empty array is a Basic lookup, served from the record just saved.
+		postJson("{\"phoneNumber\":\"+14159929960\",\"fields\":[]}")
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.source").value("DATABASE"));
+	}
+
+	@Test
+	void aFieldOffTheAllowlistIs400AndNothingIsStored() throws Exception {
+		postJson("{\"phoneNumber\":\"+14159929960\",\"fields\":[\"caller_name\"]}")
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("allowed fields are")));
+		org.assertj.core.api.Assertions.assertThat(repository.count()).isZero();
 	}
 
 	@Test

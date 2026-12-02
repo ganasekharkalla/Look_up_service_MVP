@@ -1,6 +1,7 @@
 package com.twilio.lookup.provider;
 
 import com.twilio.lookup.config.ProviderProperties;
+import com.twilio.lookup.exception.RateLimitedProviderException;
 import com.twilio.lookup.exception.TransientProviderException;
 import jakarta.annotation.PreDestroy;
 import java.util.concurrent.ExecutionException;
@@ -19,7 +20,7 @@ import org.springframework.stereotype.Component;
  * Applies the strict timeout and the retry policy to one provider call. A call that exceeds
  * {@code provider.timeout-ms} becomes a {@link TransientProviderException}. Only transient failures are retried, up
  * to {@code provider.retry.max-attempts} calls in total, with exponential backoff and jitter. Permanent failures
- * propagate immediately.
+ * and {@link RateLimitedProviderException rate limiting} propagate immediately, because retrying cannot help either.
  */
 @Component
 public class ResilientCall {
@@ -45,6 +46,9 @@ public class ResilientCall {
 		for (int attempt = 1; attempt <= maxAttempts; attempt++) {
 			try {
 				return callWithTimeout(call);
+			}
+			catch (RateLimitedProviderException ex) {
+				throw ex;
 			}
 			catch (TransientProviderException ex) {
 				last = ex;

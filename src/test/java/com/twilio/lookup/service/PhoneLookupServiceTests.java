@@ -3,6 +3,8 @@ package com.twilio.lookup.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -17,6 +19,7 @@ import com.twilio.lookup.exception.InvalidLookupException;
 import com.twilio.lookup.exception.PermanentProviderException;
 import com.twilio.lookup.exception.TransientProviderException;
 import com.twilio.lookup.model.PhoneLookup;
+import com.twilio.lookup.model.PhoneResult;
 import com.twilio.lookup.provider.phone.PhoneLookupProvider;
 import com.twilio.lookup.provider.phone.PhoneProviderMapper;
 import com.twilio.lookup.provider.phone.ProviderPhoneResponse;
@@ -99,7 +102,7 @@ class PhoneLookupServiceTests {
 	@Test
 	void missCallsProviderAndSaves() {
 		when(repository.findById(NUMBER)).thenReturn(Optional.empty());
-		when(provider.lookup(NUMBER)).thenReturn(providerResponse(true));
+		when(provider.lookup(eq(NUMBER), anyList())).thenReturn(providerResponse(true));
 		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
 
 		PhoneLookupResponse response = service.lookup(REQUEST);
@@ -120,7 +123,7 @@ class PhoneLookupServiceTests {
 		PhoneLookup entity = stored();
 		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
 		when(stalenessPolicy.isStale(any())).thenReturn(true);
-		when(provider.lookup(NUMBER)).thenReturn(providerResponse(true));
+		when(provider.lookup(eq(NUMBER), anyList())).thenReturn(providerResponse(true));
 		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
 
 		PhoneLookupResponse response = service.lookup(REQUEST);
@@ -135,7 +138,7 @@ class PhoneLookupServiceTests {
 		PhoneLookup entity = stored();
 		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
 		when(stalenessPolicy.isStale(any())).thenReturn(true);
-		when(provider.lookup(NUMBER)).thenThrow(new TransientProviderException("down"));
+		when(provider.lookup(eq(NUMBER), anyList())).thenThrow(new TransientProviderException("down"));
 
 		PhoneLookupResponse response = service.lookup(REQUEST);
 
@@ -147,7 +150,7 @@ class PhoneLookupServiceTests {
 	@Test
 	void providerFailureWithoutRecordRethrowsAndSavesNothing() {
 		when(repository.findById(NUMBER)).thenReturn(Optional.empty());
-		when(provider.lookup(NUMBER)).thenThrow(new PermanentProviderException("rejected"));
+		when(provider.lookup(eq(NUMBER), anyList())).thenThrow(new PermanentProviderException("rejected"));
 
 		assertThatThrownBy(() -> service.lookup(REQUEST)).isInstanceOf(PermanentProviderException.class);
 		verify(repository, never()).save(any());
@@ -156,7 +159,7 @@ class PhoneLookupServiceTests {
 	@Test
 	void providerInvalidVerdictIsStoredAsInvalid() {
 		when(repository.findById(NUMBER)).thenReturn(Optional.empty());
-		when(provider.lookup(NUMBER)).thenReturn(providerResponse(false));
+		when(provider.lookup(eq(NUMBER), anyList())).thenReturn(providerResponse(false));
 		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
 
 		PhoneLookupResponse response = service.lookup(REQUEST);
@@ -168,12 +171,111 @@ class PhoneLookupServiceTests {
 		verify(repository).save(any(PhoneLookup.class));
 	}
 
+	private static final String LINE_TYPE = "line_type_intelligence";
+	private static final String SMS_RISK = "sms_pumping_risk";
+
+	private PhoneLookup storedWithLineType() {
+		PhoneLookup entity = stored();
+		PhoneResult result = new PhoneResult();
+		result.setLineTypeIntelligence(new PhoneResult.LineTypeIntelligence());
+		entity.setResult(result);
+		return entity;
+	}
+
+	@Test
+	void requestedFieldsAreSentToTheProviderSortedWithoutDuplicates() {
+		when(repository.findById(NUMBER)).thenReturn(Optional.empty());
+		when(provider.lookup(NUMBER, List.of(LINE_TYPE, SMS_RISK))).thenReturn(providerResponse(true));
+		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
+
+		PhoneLookupResponse response = service.lookup(
+				new PhoneLookupRequest("(415) 992-9960", "US", java.util.Arrays.asList(SMS_RISK, LINE_TYPE, null, SMS_RISK)));
+
+		assertThat(response.source()).isEqualTo(LookupSource.PROVIDER);
+		verify(provider).lookup(NUMBER, List.of(LINE_TYPE, SMS_RISK));
+	}
+
+	@Test
+	void freshRecordHoldingTheRequestedFieldsIsServedFromDatabase() {
+		PhoneLookup entity = storedWithLineType();
+		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
+		when(stalenessPolicy.isStale(entity.getCheckedAt())).thenReturn(false);
+
+		PhoneLookupResponse response = service.lookup(
+				new PhoneLookupRequest("(415) 992-9960", "US", List.of(LINE_TYPE)));
+
+		assertThat(response.source()).isEqualTo(LookupSource.DATABASE);
+		verifyNoInteractions(provider);
+	}
+
+	@Test
+	void freshRecordMissingARequestedFieldCallsProviderForTheUnion() {
+		PhoneLookup entity = storedWithLineType();
+		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
+		when(stalenessPolicy.isStale(entity.getCheckedAt())).thenReturn(false);
+		when(provider.lookup(NUMBER, List.of(LINE_TYPE, SMS_RISK))).thenReturn(providerResponse(true));
+		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
+
+		PhoneLookupResponse response = service.lookup(
+				new PhoneLookupRequest("(415) 992-9960", "US", List.of(SMS_RISK)));
+
+		// The stored line type is asked for again, so replacing the saved result does not lose it.
+		assertThat(response.source()).isEqualTo(LookupSource.PROVIDER);
+		verify(provider).lookup(NUMBER, List.of(LINE_TYPE, SMS_RISK));
+		verify(repository).save(entity);
+	}
+
+	@Test
+	void recordForAnInvalidNumberIsNotRefetchedForMissingFields() {
+		PhoneLookup entity = stored();
+		entity.setValid(false);
+		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
+		when(stalenessPolicy.isStale(entity.getCheckedAt())).thenReturn(false);
+
+		PhoneLookupResponse response = service.lookup(
+				new PhoneLookupRequest("(415) 992-9960", "US", List.of(SMS_RISK)));
+
+		assertThat(response.source()).isEqualTo(LookupSource.DATABASE);
+		verifyNoInteractions(provider);
+	}
+
+	@Test
+	void aPackageStoredWithAnErrorCodeCountsAsHeld() {
+		PhoneLookup entity = stored();
+		PhoneResult result = new PhoneResult();
+		PhoneResult.SmsPumpingRisk risk = new PhoneResult.SmsPumpingRisk();
+		risk.setErrorCode(60607);
+		result.setSmsPumpingRisk(risk);
+		entity.setResult(result);
+		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
+		when(stalenessPolicy.isStale(entity.getCheckedAt())).thenReturn(false);
+
+		PhoneLookupResponse response = service.lookup(
+				new PhoneLookupRequest("(415) 992-9960", "US", List.of(SMS_RISK)));
+
+		assertThat(response.source()).isEqualTo(LookupSource.DATABASE);
+		verifyNoInteractions(provider);
+	}
+
+	@Test
+	void staleRecordRefreshAlsoKeepsItsStoredPackages() {
+		PhoneLookup entity = storedWithLineType();
+		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
+		when(stalenessPolicy.isStale(any())).thenReturn(true);
+		when(provider.lookup(NUMBER, List.of(LINE_TYPE))).thenReturn(providerResponse(true));
+		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
+
+		service.lookup(REQUEST);
+
+		verify(provider).lookup(NUMBER, List.of(LINE_TYPE));
+	}
+
 	@Test
 	void concurrentRequestsForSameNumberCallProviderOnce() throws Exception {
 		AtomicReference<PhoneLookup> store = new AtomicReference<>();
 		when(repository.findById(NUMBER)).thenAnswer(inv -> Optional.ofNullable(store.get()));
 		when(stalenessPolicy.isStale(NOW)).thenReturn(false);
-		when(provider.lookup(NUMBER)).thenAnswer(inv -> {
+		when(provider.lookup(eq(NUMBER), anyList())).thenAnswer(inv -> {
 			Thread.sleep(25);
 			return providerResponse(true);
 		});
@@ -211,7 +313,7 @@ class PhoneLookupServiceTests {
 			pool.shutdownNow();
 		}
 
-		verify(provider, times(1)).lookup(NUMBER);
+		verify(provider, times(1)).lookup(eq(NUMBER), anyList());
 		verify(repository, times(1)).save(any(PhoneLookup.class));
 		assertThat(responses).filteredOn(r -> r.source() == LookupSource.PROVIDER).hasSize(1);
 		assertThat(responses).filteredOn(r -> r.source() == LookupSource.DATABASE).hasSize(threads - 1);

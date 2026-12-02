@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
  * (admin, info, ...) or a disposable host gives {@code Risky}, everything else is {@code Valid}.
  */
 @Component
-@Profile("!real-provider")
+@Profile("!veriphone")
 @Qualifier(ProviderQualifiers.DELEGATE)
 public class MockEmailLookupProvider implements EmailLookupProvider {
 

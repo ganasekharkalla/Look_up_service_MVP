@@ -6,6 +6,7 @@ import com.twilio.lookup.provider.ProviderQualifiers;
 import com.twilio.lookup.provider.phone.PhoneLookupProvider;
 import com.twilio.lookup.provider.phone.ProviderPhoneResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
@@ -19,11 +20,11 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 /**
- * Real phone provider backed by Veriphone. Active only with the {@code real-provider} profile. It makes one HTTP call
- * per attempt; timeouts and retries are added by {@code ResilientPhoneLookupProvider}.
+ * Real phone provider backed by Veriphone. Active only with the {@code veriphone} profile. It makes one HTTP call per
+ * attempt; timeouts and retries are added by {@code ResilientPhoneLookupProvider}.
  */
 @Component
-@Profile("real-provider")
+@Profile("veriphone")
 @Qualifier(ProviderQualifiers.DELEGATE)
 public class VeriphonePhoneLookupProvider implements PhoneLookupProvider {
 
@@ -46,8 +47,9 @@ public class VeriphonePhoneLookupProvider implements PhoneLookupProvider {
 		this.mapper = mapper;
 	}
 
+	/** Veriphone has no paid data packages, so the requested {@code fields} are ignored. */
 	@Override
-	public ProviderPhoneResponse lookup(String normalizedNumber) {
+	public ProviderPhoneResponse lookup(String normalizedNumber, List<String> fields) {
 		Map<String, Object> payload;
 		try {
 			payload = restClient.get()

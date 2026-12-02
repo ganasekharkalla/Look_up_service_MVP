@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Local stand-in for Veriphone's {@code /v2/verify}. Enabled only with the {@code veriphone-mock} profile, together with
- * {@code real-provider}, and pointed at by {@code VERIPHONE_BASE_URL=http://127.0.0.1:8080}. The carrier is picked
+ * {@code veriphone}, and pointed at by {@code VERIPHONE_BASE_URL=http://127.0.0.1:8080}. The carrier is picked
  * from the number, not looked up, so it does not show a real operator.
  */
 @RestController

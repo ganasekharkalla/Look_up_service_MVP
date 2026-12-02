@@ -2,7 +2,7 @@
 
 A Spring Boot service that checks a phone number or an email address. It validates the input locally, reads the stored result from MongoDB, and calls the provider only when there is no fresh record.
 
-This is the single-request architecture, plus a synchronous batch endpoint for 10 to 20 phone numbers. The phone provider is Veriphone when the `real-provider` profile is active, and a Twilio-shaped mock otherwise.
+This is the single-request architecture, plus a synchronous batch endpoint for 10 to 20 phone numbers. The phone provider is the phone lookup proxy under the `twilio` profile, Veriphone under `veriphone`, and a Twilio-shaped mock when no profile is set.
 
 ## Features
 
@@ -10,7 +10,7 @@ This is the single-request architecture, plus a synchronous batch endpoint for 1
 - Batch lookup: 10 to 20 numbers per request, processed in order. Each number gets its own outcome, so one failed number does not fail the batch.
 - Local validation before any remote call. Phone numbers go through libphonenumber and are normalized to E.164. Emails are trimmed and lowercased. Invalid input returns `400` and nothing is stored.
 - MongoDB persistence, one document per identity (`phone_lookups`, `email_lookups`). A record is fresh for `lookup.staleness-ttl-days` (30 by default).
-- Provider calls only on a miss or a stale record. The phone provider is Veriphone under the `real-provider` profile, and a Twilio-shaped mock otherwise. The email provider is still a mock, behind an interface that a SendGrid client will implement.
+- Provider calls only on a miss or a stale record. The phone provider is the phone lookup proxy under the `twilio` profile, Veriphone under `veriphone`, and a Twilio-shaped mock when no profile is set. The email provider is still a mock, behind an interface that a SendGrid client will implement.
 - Timeout and retry on every provider call: exponential backoff with jitter, and only transient failures are retried.
 - Stale fallback: if the provider fails and an older record exists, that record is returned with `stale=true`.
 - In-process per-key lock, so concurrent requests for the same number or email trigger one provider call.
@@ -62,6 +62,8 @@ curl -X POST http://localhost:8080/api/v1/lookups/phone \
   -d '{"phoneNumber": "+14159929960"}'
 ```
 
+A phone request may also carry `fields`, an array of paid data packages: `line_type_intelligence` and `sms_pumping_risk` (anything else gives 400). Omitting it, or sending `[]`, is the free basic lookup. A stored record is reused only if it already holds every requested package; otherwise the provider is called, and the packages already stored are fetched again with the new ones so none are lost. The default mock fills in only the requested packages, like the proxy. Veriphone ignores `fields`.
+
 The response carries `normalizedNumber`, `status`, `source`, `valid`, `callingCountryCode`, `countryCode`, `nationalFormat`, `validationErrors`, `lineType`, `carrier`, `mobile`, `packages`, `stale` and `checkedAt`. The email response carries `normalizedEmail`, `status`, `source`, `verdict`, `score`, `local`, `host`, `suggestion`, `checks`, `stale` and `checkedAt`. Errors use `timestamp`, `status`, `error`, `message` and `path`.
 
 ## Implementation
@@ -80,6 +82,8 @@ Java 17, Spring Boot 4.2.0, Maven, Spring Data MongoDB, libphonenumber 9.0.44, T
 
 Settings are in [application.properties](src/main/resources/application.properties): `lookup.staleness-ttl-days`, `provider.timeout-ms`, `provider.retry.*`, `provider.mock.*` (failure rates and latency of the mock provider) and `veriphone.*`.
 
+Local secrets go in a git-ignored `.env` at the repo root. `application.properties` loads it with `spring.config.import`, so the placeholders below resolve without exporting them. Run the app from the repo root. The file holds `MONGODB_URI`, `VERIPHONE_API_KEY`, `TWILIO_PROXY_BASE_URL` and `TWILIO_PROXY_REF_NUM`.
+
 Veriphone settings come from the environment, with placeholders in `application.properties`:
 
 | Environment variable | Default | Purpose |
@@ -88,17 +92,32 @@ Veriphone settings come from the environment, with placeholders in `application.
 | `VERIPHONE_API_KEY` | empty | Bearer token. Never commit it. |
 | `MONGODB_URI` | local `lookup_local` database | MongoDB connection string. |
 
-Veriphone is active only with the `real-provider` profile. The local Veriphone stand-in is active only with `veriphone-mock`, so it never runs by accident:
+Veriphone is active only with the `veriphone` profile. The local Veriphone stand-in is active only with `veriphone-mock` on top of `veriphone`, so it never runs by accident:
 
 ```bash
 # Real Veriphone
-VERIPHONE_API_KEY="your_key" SPRING_PROFILES_ACTIVE=real-provider ./mvnw spring-boot:run
+VERIPHONE_API_KEY="your_key" SPRING_PROFILES_ACTIVE=veriphone ./mvnw spring-boot:run
 
 # Local Veriphone stand-in, no key needed
-SPRING_PROFILES_ACTIVE=real-provider,veriphone-mock VERIPHONE_BASE_URL=http://127.0.0.1:8080 ./mvnw spring-boot:run
+SPRING_PROFILES_ACTIVE=veriphone,veriphone-mock VERIPHONE_BASE_URL=http://127.0.0.1:8080 ./mvnw spring-boot:run
 ```
 
 Veriphone returns less data than the Twilio-shaped response. It has no line status, SIM swap, caller name, call forwarding, reassigned-number or SMS-pumping data, so those fields stay null when Veriphone is the provider. A Veriphone reply with `status` other than `success` is treated as a permanent provider error, which gives 502.
+
+### Phone lookup proxy
+
+The `twilio` profile sends phone lookups to the CRM Messaging lookup proxy (`POST /api/lookup/phone`), which calls Twilio on our behalf. This service is a single tenant: every call sends one configured `x-ph-refNum`. Both values below are required, and startup fails with a clear message if either is missing:
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `TWILIO_PROXY_BASE_URL` | empty | Proxy host of the environment, no path. |
+| `TWILIO_PROXY_REF_NUM` | empty | Tenant reference number sent as `x-ph-refNum`. |
+
+```bash
+TWILIO_PROXY_BASE_URL="https://..." TWILIO_PROXY_REF_NUM="your_ref" SPRING_PROFILES_ACTIVE=twilio ./mvnw spring-boot:run
+```
+
+`provider.twilio-proxy.use-cache` is `false`: this service already caches in its own database, so the proxy is asked for a fresh answer on each miss instead of returning a copy that this service would stamp as fresh. If the proxy response has no `valid`, the stored and returned `valid` is `null` and `status` is omitted, never `false`. A stored record with null `valid` is looked up again whenever a request asks for packages it doesn't hold. Proxy errors map as follows: 429 and 503 `RATE_LIMITED` give 503 and are not retried; 504 `TIMEOUT`, other 5xx and I/O errors are retried and then give 503; 502 `PROVIDER_ERROR` and every 4xx give 502.
 
 ## Getting started
 
@@ -116,7 +135,6 @@ Then open `http://localhost:8080/`, or check `http://localhost:8080/actuator/hea
 
 ## Documentation
 
-- [docs/DESIGN.md](docs/DESIGN.md): design background, provider request and response details, storage model, error handling, developer guide, and the future cache and queue-based large-file batch designs.
+- [docs/DESIGN.md](docs/DESIGN.md): design background, provider details, storage model, error handling, build contracts, developer guide, and future cache / large-file batch notes.
 - [docs/UNSUPPORTED_PACKAGES.md](docs/UNSUPPORTED_PACKAGES.md): how a requested data package that Twilio cannot provide (for example, an unsupported country) is stored and reported, and how to verify it.
-- [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md): build contracts and ownership for the four-member team.
-- [AGENTS.md](AGENTS.md): instructions for each member's coding agent.
+- [AGENTS.md](AGENTS.md): instructions for coding agents working in this repo.

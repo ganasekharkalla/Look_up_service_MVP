@@ -22,7 +22,8 @@ public class PhoneLookup {
 	private Instant checkedAt;
 	private String source;
 	private List<String> packages = new ArrayList<>();
-	private boolean valid;
+	/** Null when the provider did not say whether the number is valid. */
+	private Boolean valid;
 	private boolean mobile;
 	private PhoneResult result = new PhoneResult();
 
@@ -76,11 +77,11 @@ public class PhoneLookup {
 		this.packages = packages;
 	}
 
-	public boolean isValid() {
+	public Boolean isValid() {
 		return valid;
 	}
 
-	public void setValid(boolean valid) {
+	public void setValid(Boolean valid) {
 		this.valid = valid;
 	}
 

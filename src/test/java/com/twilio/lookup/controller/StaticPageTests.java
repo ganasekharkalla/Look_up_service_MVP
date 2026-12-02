@@ -40,6 +40,9 @@ class StaticPageTests extends AbstractMongoIntegrationTest {
 						Matchers.containsString("id=\"national-number\""),
 						Matchers.containsString("id=\"submit-btn\""),
 						Matchers.containsString("id=\"result\""),
+						Matchers.containsString("id=\"fields-group\""),
+						Matchers.containsString("name=\"fields\" value=\"line_type_intelligence\""),
+						Matchers.containsString("name=\"fields\" value=\"sms_pumping_risk\""),
 						Matchers.containsString("/api/v1/lookups/phone"),
 						Matchers.containsString("href=\"/favicon.svg\""),
 						Matchers.containsString("name=\"description\""))));

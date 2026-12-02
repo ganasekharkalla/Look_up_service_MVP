@@ -7,6 +7,7 @@ import com.twilio.lookup.config.ProviderProperties;
 import com.twilio.lookup.exception.PermanentProviderException;
 import com.twilio.lookup.exception.TransientProviderException;
 import com.twilio.lookup.provider.MockFailureSimulator;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class MockPhoneLookupProviderTests {
@@ -17,39 +18,40 @@ class MockPhoneLookupProviderTests {
 	}
 
 	@Test
-	void validNumberIsDeterministicAndHasLineType() {
-		MockPhoneLookupProvider phone = provider(0, 0);
-		ProviderPhoneResponse first = phone.lookup("+14159929960");
-
-		assertThat(first.valid()).isTrue();
-		assertThat(first.countryCode()).isEqualTo("US");
-		assertThat(first.callingCountryCode()).isEqualTo("1");
-		assertThat(first.lineTypeIntelligence()).isNotNull();
-		assertThat(first.lineTypeIntelligence().type()).isEqualTo("mobile");
-		assertThat(phone.lookup("+14159929960")).isEqualTo(first);
-	}
-
-	@Test
-	void usMobileNumberGetsEveryApplicablePackage() {
+	void basicLookupIsValidAndCarriesNoPackages() {
 		ProviderPhoneResponse response = provider(0, 0).lookup("+14159929960");
 
-		assertThat(response.lineStatus()).isNotNull();
-		assertThat(response.callerName()).isNotNull();
-		assertThat(response.simSwap()).isNotNull();
-		assertThat(response.reassignedNumber()).isNotNull();
-		assertThat(response.smsPumpingRisk()).isNotNull();
-		assertThat(response.phoneNumberQualityScore()).containsKey("score");
+		assertThat(response.valid()).isTrue();
+		assertThat(response.countryCode()).isEqualTo("US");
+		assertThat(response.callingCountryCode()).isEqualTo("1");
+		assertThat(response.lineTypeIntelligence()).isNull();
+		assertThat(response.lineStatus()).isNull();
+		assertThat(response.callerName()).isNull();
+		assertThat(response.simSwap()).isNull();
 		assertThat(response.callForwarding()).isNull();
+		assertThat(response.reassignedNumber()).isNull();
+		assertThat(response.smsPumpingRisk()).isNull();
+		assertThat(response.phoneNumberQualityScore()).isNull();
 	}
 
 	@Test
-	void gbNumberGetsCallForwardingButNoUsOnlyPackages() {
-		ProviderPhoneResponse response = provider(0, 0).lookup("+442071838750");
+	void requestedPackagesAreFilledAndTheRestStayNull() {
+		ProviderPhoneResponse response = provider(0, 0).lookup("+14159929960",
+				List.of("line_type_intelligence", "sms_pumping_risk"));
 
-		assertThat(response.valid()).isTrue();
-		assertThat(response.callForwarding()).isNotNull();
-		assertThat(response.callerName()).isNull();
-		assertThat(response.reassignedNumber()).isNull();
+		assertThat(response.lineTypeIntelligence().type()).isEqualTo("mobile");
+		assertThat(response.smsPumpingRisk()).isNotNull();
+		assertThat(response.lineStatus()).isNull();
+		assertThat(response.simSwap()).isNull();
+		assertThat(response.phoneNumberQualityScore()).isNull();
+	}
+
+	@Test
+	void sameInputGivesTheSameAnswer() {
+		MockPhoneLookupProvider phone = provider(0, 0);
+		List<String> fields = List.of("sms_pumping_risk");
+
+		assertThat(phone.lookup("+14159929960", fields)).isEqualTo(phone.lookup("+14159929960", fields));
 	}
 
 	@Test

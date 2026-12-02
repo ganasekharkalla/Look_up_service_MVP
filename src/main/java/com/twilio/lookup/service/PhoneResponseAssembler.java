@@ -18,11 +18,13 @@ final class PhoneResponseAssembler {
 	static PhoneLookupResponse toResponse(PhoneLookup entity, LookupSource source, boolean stale) {
 		PhoneResult result = entity.getResult() != null ? entity.getResult() : new PhoneResult();
 		PhoneResult.LineTypeIntelligence line = result.getLineTypeIntelligence();
+		Boolean valid = entity.isValid();
 		return new PhoneLookupResponse(
 				entity.getId(),
-				entity.isValid() ? LookupStatus.VALID : LookupStatus.INVALID,
+				// Null when the provider gave no verdict: there is no VALID or INVALID status to report.
+				valid == null ? null : valid ? LookupStatus.VALID : LookupStatus.INVALID,
 				source,
-				entity.isValid(),
+				valid,
 				result.getCallingCountryCode(),
 				result.getCountryCode(),
 				result.getNationalFormat(),

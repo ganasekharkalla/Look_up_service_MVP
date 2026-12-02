@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.twilio.lookup.config.ProviderProperties;
 import com.twilio.lookup.exception.PermanentProviderException;
+import com.twilio.lookup.exception.RateLimitedProviderException;
 import com.twilio.lookup.exception.TransientProviderException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -49,6 +50,18 @@ class ResilientCallTests {
 			throw new TransientProviderException("boom");
 		})).isInstanceOf(TransientProviderException.class);
 		assertThat(calls).hasValue(3);
+	}
+
+	@Test
+	void rateLimitingIsNotRetried() {
+		AtomicInteger calls = new AtomicInteger();
+		ResilientCall resilient = create(1000, 3);
+
+		assertThatThrownBy(() -> resilient.execute(() -> {
+			calls.incrementAndGet();
+			throw new RateLimitedProviderException("slow down");
+		})).isInstanceOf(RateLimitedProviderException.class).isInstanceOf(TransientProviderException.class);
+		assertThat(calls).hasValue(1);
 	}
 
 	@Test

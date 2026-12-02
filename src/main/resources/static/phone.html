@@ -44,6 +44,10 @@
   .badge.invalid { background: #fbe0de; color: var(--bad); }
   .badge.stale { background: #fff1cc; color: #7a5600; }
   .error-box { border: 1px solid var(--bad); color: var(--bad); border-radius: 6px; padding: .6rem .8rem; }
+  fieldset.packages { border: 0; margin: .8rem 0 0; padding: 0; }
+  fieldset.packages legend { font-weight: 600; font-size: .9rem; margin-bottom: .35rem; padding: 0; }
+  .pkg-list { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; font-size: .9rem; }
+  .pkg-list label { display: flex; align-items: center; gap: .35rem; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -70,6 +74,13 @@
              placeholder="Phone number" aria-describedby="hint">
     </div>
     <p id="hint"></p>
+    <fieldset class="packages" id="fields-group">
+      <legend>Data packages (optional, paid; none selected is the free basic lookup)</legend>
+      <div class="pkg-list">
+        <label><input type="checkbox" name="fields" value="line_type_intelligence"> Line type intelligence</label>
+        <label><input type="checkbox" name="fields" value="sms_pumping_risk"> SMS pumping risk</label>
+      </div>
+    </fieldset>
     <button type="submit" id="submit-btn">Look up</button>
   </form>
   <div id="result" aria-live="polite"></div>
@@ -325,6 +336,7 @@
       row('Line type', r.lineType && esc(r.lineType)) +
       row('Carrier', r.carrier && esc(r.carrier)) +
       row('Mobile', r.mobile ? 'yes' : 'no') +
+      row('Data packages', r.packages && r.packages.length ? esc(r.packages.join(', ')) : 'none (basic)') +
       row('Line status', r.lineStatus && esc(r.lineStatus.status)) +
       row('Caller name', r.callerName && esc((r.callerName.callerName || '') + ' (' + (r.callerName.callerType || '') + ')')) +
       row('Last SIM swap', r.simSwap && r.simSwap.lastSimSwap && esc(new Date(r.simSwap.lastSimSwap.lastSimSwapDate).toLocaleDateString())) +
@@ -345,13 +357,16 @@
       input.focus();
       return;
     }
+    var fields = Array.from(form.querySelectorAll('input[name="fields"]:checked'))
+            .map(function (cb) { return cb.value; });
+
     setHint('', false);
     submit.disabled = true;
     submit.textContent = 'Looking up...';
     fetch('/api/v1/lookups/phone', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ phoneNumber: national, countryCode: selected.iso })
+      body: JSON.stringify({ phoneNumber: national, countryCode: selected.iso, fields: fields }),
     }).then(function (res) {
       return res.json().catch(function () { return null; }).then(function (body) { return { ok: res.ok, status: res.status, body: body }; });
     }).then(function (out) {

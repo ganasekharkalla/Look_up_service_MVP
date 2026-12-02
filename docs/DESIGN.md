@@ -1,8 +1,8 @@
 # Design
 
-> **Scope.** This service implements the single-request path: validate, normalize, read MongoDB, call the provider only on a miss or a stale record. It also runs a synchronous batch of 10 to 20 phone numbers. There is no cache, and large files are not queued. The cache and queue-based large-file designs are kept at the end of this document under [Future design](#future-design-not-implemented). [TEAM_PLAN.md](TEAM_PLAN.md) holds the build contracts. The project overview is in the [root README](../README.md).
+> **Scope.** This service implements the single-request path: validate, normalize, read MongoDB, call the provider only on a miss or a stale record. It also runs a synchronous batch of 10 to 20 phone numbers. There is no cache, and large files are not queued. The cache and queue-based large-file designs are kept at the end of this document under [Future design](#future-design-not-implemented). Build contracts (signatures, status mapping, config, provider beans) live in the [Developer guide](#developer-guide). The project overview is in the [root README](../README.md).
 
-Internal APIs call this service to check a mobile number or an email address. The service validates the input locally, then reads a stored result from the database. The provider is called only when the database has no fresh result. The phone provider is Veriphone when the `real-provider` profile is active, and a Twilio-shaped mock otherwise. The email provider is a mock behind the interface that a SendGrid client will implement. Provider credentials, rate limits, and access checks stay with the provider clients, not with the services.
+Internal APIs call this service to check a mobile number or an email address. The service validates the input locally, then reads a stored result from the database. The provider is called only when the database has no fresh result. The phone provider is the phone lookup proxy when the `twilio` profile is active, Veriphone when `veriphone` is active, and a Twilio-shaped mock when no profile is set. The email provider is a mock behind the interface that a SendGrid client will implement. Provider credentials, rate limits, and access checks stay with the provider clients, not with the services.
 
 References used by this design:
 
@@ -392,11 +392,11 @@ Phone numbers and email addresses are personal data. Store the normalized identi
 
 ## Developer guide
 
-This section covers running and working on the service. The design above is background; [TEAM_PLAN.md](TEAM_PLAN.md) holds the build contracts.
+This section covers running the service and the build contracts (signatures, status mapping, config, provider beans, mapping rules).
 
 ### Requirements
 
-- Java 17
+- Java 17, Spring Boot 4.2.0, Maven. Base package `com.twilio.lookup`, groupId `com.twilio`, artifactId `lookup-service`.
 - Docker (for the Testcontainers tests and for a local MongoDB)
 - No local Maven install needed. Use `./mvnw`.
 
@@ -418,7 +418,7 @@ Docker must be running. The tests start `mongo:8.0` through Testcontainers and s
 ./mvnw clean verify
 ```
 
-Mongo integration tests extend a shared base class, `AbstractMongoIntegrationTest`, in `src/test/java/com/twilio/lookup/`. Do not add a test copy of `application.properties`, because it would shadow the main one.
+Mongo integration tests extend a shared base class, `AbstractMongoIntegrationTest`, in `src/test/java/com/twilio/lookup/`. Do not add a test copy of `application.properties`, because it would shadow the main one. Tests set both mock failure rates to 0, latency to 0, and retry backoff to a few milliseconds through `@TestPropertySource` on that base class.
 
 ### What is stored
 
@@ -426,35 +426,96 @@ Mongo integration tests extend a shared base class, `AbstractMongoIntegrationTes
 
 `EmailLookup.result` (`EmailResult`) holds every field SendGrid returns that we keep: `local`, `host`, `suggestion` and the three `checks` groups, with `verdict` and `score` on the document itself.
 
-Not stored, to protect privacy and per the team plan: `identity_match` and `pre_fill` results, the phone `url`, the email `ip_address`, and the echoed email `source`. The phone number and email address are the document `_id`, so they are not repeated in `result`.
+Not stored, to protect privacy: `identity_match` and `pre_fill` results, the phone `url`, the email `ip_address`, and the echoed email `source`. The phone number and email address are the document `_id`, so they are not repeated in `result`. Mongo annotations stay in `model/`, `repository/` and `MongoConfig` so a later DynamoDB swap stays contained. Services never touch `createdAt`, `updatedAt` or `version`.
+
+### Status mapping
+
+- Phone: `valid=true` gives `VALID`, otherwise `INVALID`.
+- Email verdict: `Valid` and `Risky` give `VALID`, `Invalid` gives `INVALID`. `verdict` and `score` carry the detail.
+- Input rejected locally returns 400, so no v1 response has a `source` for it. `LookupSource` has only `DATABASE` and `PROVIDER`.
+- A provider verdict of invalid is a real answer: HTTP 200 with `status=INVALID`, and it is stored.
+
+### Exact contracts
+
+```java
+// util. Both are @Component.
+Optional<String> PhoneNormalizer.normalize(String rawNumber, String countryCode); // empty = invalid
+Optional<String> EmailNormalizer.normalize(String rawEmail);                      // empty = invalid
+
+// service
+PhoneLookupResponse PhoneLookupService.lookup(PhoneLookupRequest request);
+// constructor order: PhoneNormalizer, PhoneLookupRepository, StalenessPolicy, PhoneLookupProvider, PhoneProviderMapper
+EmailLookupResponse EmailLookupService.lookup(EmailLookupRequest request);
+// constructor order: EmailNormalizer, EmailLookupRepository, StalenessPolicy, EmailLookupProvider, EmailProviderMapper
+
+// controllers: constructor takes only the service; return the response DTO with HTTP 200
+
+// policy
+boolean StalenessPolicy.isStale(Instant checkedAt); // uses LookupProperties.stalenessTtlDays and the Clock bean
+
+// provider. Services inject only the interface.
+ProviderPhoneResponse PhoneLookupProvider.lookup(String normalizedNumber);
+ProviderEmailResponse EmailLookupProvider.lookup(String normalizedEmail);
+
+// mappers, in provider/
+PhoneLookup PhoneProviderMapper.toEntity(String normalizedNumber, ProviderPhoneResponse response, PhoneLookup existingOrNull);
+EmailLookup EmailProviderMapper.toEntity(String normalizedEmail, ProviderEmailResponse response, EmailLookup existingOrNull);
+// update existingOrNull in place when non-null (keeps createdAt and version); set checkedAt from Clock
+
+// exceptions, all runtime, in exception/
+ProviderException(String message) / (String message, Throwable cause)   // abstract base
+TransientProviderException   // timeouts, 5xx, 429: retryable
+PermanentProviderException   // 400, auth errors, unparseable responses: not retryable
+InvalidLookupException(String message)  // local normalization failed: 400
+```
+
+### Response DTOs
+
+- `PhoneLookupResponse`: `normalizedNumber`, `status`, `source`, `valid`, `callingCountryCode`, `countryCode`, `nationalFormat`, `validationErrors`, `lineType`, `carrier`, `mobile`, `packages`, `stale`, `checkedAt`.
+- `EmailLookupResponse`: `normalizedEmail`, `status`, `source`, `verdict`, `score`, `local`, `host`, `suggestion`, `checks`, `stale`, `checkedAt`.
+- `checks` is one record with six booleans: `hasValidAddressSyntax`, `hasMxOrARecord`, `suspectedDisposableAddress`, `suspectedRoleAddress`, `hasKnownBounces`, `hasSuspectedBounces`.
+- `ApiError`: `timestamp`, `status`, `error`, `message`, `path`.
+- Enums in `dto/`: `LookupStatus` (`VALID`, `INVALID`, `ERROR`) and `LookupSource` (`DATABASE`, `PROVIDER`).
+- Service APIs use camelCase JSON (Boot default). `status` is `LookupStatus`, `source` is `LookupSource`, `checkedAt` is `Instant`.
+
+### Mapping rules
+
+- Phone entity: `channel=phone`, `source=phone-proxy`, `valid`, and `result.*` copied from the provider response. `url` is never stored.
+- Email entity: `channel=email`, `source=email-proxy`, `verdict`, `score`, and `result.local`, `host`, `suggestion` and `checks` copied. Provider `ipAddress` and `source` are never stored.
+- `packages` is `["line_type_intelligence"]` when `lineTypeIntelligence` is non-null, otherwise empty.
+- `mobile` is true only when `lineTypeIntelligence.type` equals `mobile`.
+- Response `lineType` and `carrier` come from `result.lineTypeIntelligence.type` and `carrierName`.
+- Both mappers: `checkedAt` comes from `Clock`. Update `existingOrNull` in place.
+
+### Config
+
+- `LookupProperties` (prefix `lookup`): `stalenessTtlDays`.
+- `ProviderProperties` (prefix `provider`): `mock.failureRate`, `mock.permanentFailureRate`, `mock.latencyMs`, `timeoutMs`, `retry.maxAttempts`, `retry.initialBackoffMs`, `retry.multiplier`.
+- Property keys in `application.properties` use kebab-case (`provider.mock.failure-rate` and so on); Java fields use camelCase.
+- `ClockConfig` provides a `Clock.systemUTC()` bean. Everything that needs the time injects `Clock`.
+- `LookupServiceApplication` lives in `com.twilio.lookup` (package root) with `@SpringBootApplication` and `@ConfigurationPropertiesScan`.
+
+### Provider bean contract
+
+- Exactly one `@Primary` bean per provider interface. It applies the timeout and retry via `ResilientCall`.
+- Mock beans are active unless a real-provider profile is on (for example `twilio`, `veriphone`, or `real-provider`). Real Twilio and SendGrid clients sit behind the same interfaces.
+- Services never retry and never reference a mock class.
+- `LookupLoggingAdvice` is a `ResponseBodyAdvice` that logs `source` for phone and email responses.
 
 ### Package overview
 
-| Package | Contents | Owner |
-| --- | --- | --- |
-| `com.twilio.lookup` | `LookupServiceApplication` | Member 3 |
-| `config` | `LookupProperties` (`lookup.*`), `ProviderProperties` (`provider.*`), `MongoConfig` (auditing), `ClockConfig` (`Clock` bean), `LookupLoggingAdvice`, `WebPageConfig` (`/phone` and `/email` pages) | Members 3 and 4 |
-| `dto` | `LookupStatus`, `LookupSource`, `ApiError`; `dto/phone` and `dto/email` request and response DTOs | Members 1, 2, 3 and 4 |
-| `model` | `PhoneLookup`, `EmailLookup` and nested result types (Mongo mapping) | Member 3 |
-| `repository` | `PhoneLookupRepository`, `EmailLookupRepository` | Member 3 |
-| `service` | `PhoneLookupService`, `EmailLookupService`, `PhoneResponseAssembler`, `KeyLock`, `StalenessPolicy` | Members 1, 2 and 3 |
-| `controller` | `PhoneLookupController`, `EmailLookupController` | Members 1 and 2 |
-| `util` | `PhoneNormalizer`, `EmailNormalizer` | Members 1 and 2 |
-| `provider` | `ResilientCall`, `MockFailureSimulator`; `provider/phone` and `provider/email` hold the interfaces, response records, mappers, mock providers and resilient wrappers | Member 4 |
-| `exception` | Provider and lookup exceptions, `GlobalExceptionHandler` | Member 4 |
-
-### Ownership
-
-Only edit files your member owns. If you need a change elsewhere, raise it with the owner or send them a small PR.
-
-| Area | Owner |
+| Package | Contents |
 | --- | --- |
-| Phone slice (`PhoneLookupController`, `PhoneLookupRequest`, `PhoneLookupResponse`, `PhoneNormalizer`, `PhoneLookupService`) | Member 1 |
-| Email slice (`EmailLookupController`, `EmailLookupRequest`, `EmailLookupResponse`, `EmailNormalizer`, `EmailLookupService`) | Member 2 |
-| Foundation (`pom.xml`, `application.properties`, `LookupServiceApplication`, `config/LookupProperties`, `config/MongoConfig`, `config/ClockConfig`, `dto/LookupStatus`, `dto/LookupSource`, `model/*`, `repository/*`, `service/StalenessPolicy`, test base class, this document's developer guide) | Member 3 |
-| Providers and errors (`provider/*`, `config/ProviderProperties`, `exception/*`, `dto/ApiError`, `GlobalExceptionHandler`, `config/LookupLoggingAdvice`, actuator health) | Member 4 |
-
-Review pairs: 1 reviews 2, 2 reviews 1, 3 reviews 4, 4 reviews 3.
+| `com.twilio.lookup` | `LookupServiceApplication` |
+| `config` | `LookupProperties` (`lookup.*`), `ProviderProperties` (`provider.*`), `MongoConfig` (auditing), `ClockConfig` (`Clock` bean), `LookupLoggingAdvice`, `WebPageConfig` (`/phone` and `/email` pages) |
+| `dto` | `LookupStatus`, `LookupSource`, `ApiError`; `dto/phone` and `dto/email` request and response DTOs |
+| `model` | `PhoneLookup`, `EmailLookup` and nested result types (Mongo mapping) |
+| `repository` | `PhoneLookupRepository`, `EmailLookupRepository` |
+| `service` | `PhoneLookupService`, `EmailLookupService`, `PhoneBatchService`, `PhoneResponseAssembler`, `KeyLock`, `StalenessPolicy` |
+| `controller` | `PhoneLookupController`, `EmailLookupController`, `PhoneBatchController` |
+| `util` | `PhoneNormalizer`, `EmailNormalizer` |
+| `provider` | `ResilientCall`, `MockFailureSimulator`; `provider/phone` and `provider/email` hold the interfaces, response records, mappers, mock providers and resilient wrappers |
+| `exception` | Provider and lookup exceptions, `GlobalExceptionHandler` |
 
 ---
 

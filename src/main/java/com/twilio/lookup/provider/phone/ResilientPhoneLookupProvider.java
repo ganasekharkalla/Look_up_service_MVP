@@ -2,6 +2,7 @@ package com.twilio.lookup.provider.phone;
 
 import com.twilio.lookup.provider.ProviderQualifiers;
 import com.twilio.lookup.provider.ResilientCall;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
@@ -21,7 +22,7 @@ public class ResilientPhoneLookupProvider implements PhoneLookupProvider {
 	}
 
 	@Override
-	public ProviderPhoneResponse lookup(String normalizedNumber) {
-		return resilientCall.execute(() -> delegate.lookup(normalizedNumber));
+	public ProviderPhoneResponse lookup(String normalizedNumber, List<String> fields) {
+		return resilientCall.execute(() -> delegate.lookup(normalizedNumber, fields));
 	}
 }

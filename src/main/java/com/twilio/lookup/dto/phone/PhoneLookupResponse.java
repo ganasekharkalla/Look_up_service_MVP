@@ -14,7 +14,7 @@ public record PhoneLookupResponse(
 		String normalizedNumber,
 		LookupStatus status,
 		LookupSource source,
-		boolean valid,
+		Boolean valid,
 		String callingCountryCode,
 		String countryCode,
 		String nationalFormat,
