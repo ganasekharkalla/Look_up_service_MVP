@@ -72,13 +72,10 @@ Java 17, Spring Boot 4.2.0, Maven, Spring Data MongoDB, libphonenumber 9.0.44, T
 
 | Package (`com.twilio.lookup`) | Contents |
 | --- | --- |
-| `controller` | `PhoneLookupController`, `EmailLookupController`, `PhoneBatchController` |
-| `service` | `PhoneLookupService`, `EmailLookupService`, `PhoneBatchService`, `StalenessPolicy`, `KeyLock`, `PhoneResponseAssembler` |
-| `util` | `PhoneNormalizer`, `EmailNormalizer` |
-| `model`, `repository` | Mongo documents and repositories |
-| `provider` | Provider interfaces, mock providers, mappers, `ResilientCall` (timeout and retry); `provider/phone/veriphone` holds the Veriphone provider, its mapper, and the local mock |
-| `exception` | Provider and lookup exceptions, `GlobalExceptionHandler` |
-| `dto`, `config` | Request and response DTOs, `ApiError`, configuration properties |
+| `phone` | Phone feature slice: `api` (controllers and DTOs), `application` (`PhoneLookupService`, `PhoneBatchService`, `PhoneResponseAssembler`), `domain` (`PhoneLookup`, `PhoneResult`, `PhoneNormalizer`), `persistence` (`PhoneLookupRepository`), `provider` (interfaces, mock, resilient wrapper, `twilio/` proxy, and `veriphone/` provider + local mock) |
+| `email` | Email feature slice: `api` (controller and DTOs), `application` (`EmailLookupService`), `domain` (`EmailLookup`, `EmailResult`, `EmailNormalizer`), `persistence` (`EmailLookupRepository`), `provider` (interface, mock, mapper, resilient wrapper) |
+| `shared` | Cross-cutting primitives: `api` (`ApiError`, `LookupSource`, `LookupStatus`), `web` (`GlobalExceptionHandler`), `concurrency` (`KeyLock`), `freshness` (`StalenessPolicy`), `resilience` (`ResilientCall`), `provider` (`ProviderQualifiers`, `MockFailureSimulator`, lookup and provider exceptions) |
+| `config` | Spring configuration (`MongoConfig`, `ClockConfig`, `WebPageConfig`, `LookupLoggingAdvice`) and root configuration properties (`LookupProperties`, `ProviderProperties`) |
 
 Settings are in [application.properties](src/main/resources/application.properties): `lookup.staleness-ttl-days`, `provider.timeout-ms`, `provider.retry.*`, `provider.mock.*` (failure rates and latency of the mock provider) and `veriphone.*`.
 

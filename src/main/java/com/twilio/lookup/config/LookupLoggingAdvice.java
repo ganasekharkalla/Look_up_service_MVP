@@ -1,7 +1,7 @@
 package com.twilio.lookup.config;
 
-import com.twilio.lookup.dto.email.EmailLookupResponse;
-import com.twilio.lookup.dto.phone.PhoneLookupResponse;
+import com.twilio.lookup.email.api.EmailLookupResponse;
+import com.twilio.lookup.phone.api.PhoneLookupResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.MethodParameter;

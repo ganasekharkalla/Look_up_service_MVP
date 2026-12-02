@@ -508,14 +508,9 @@ InvalidLookupException(String message)  // local normalization failed: 400
 | --- | --- |
 | `com.twilio.lookup` | `LookupServiceApplication` |
 | `config` | `LookupProperties` (`lookup.*`), `ProviderProperties` (`provider.*`), `MongoConfig` (auditing), `ClockConfig` (`Clock` bean), `LookupLoggingAdvice`, `WebPageConfig` (`/phone` and `/email` pages) |
-| `dto` | `LookupStatus`, `LookupSource`, `ApiError`; `dto/phone` and `dto/email` request and response DTOs |
-| `model` | `PhoneLookup`, `EmailLookup` and nested result types (Mongo mapping) |
-| `repository` | `PhoneLookupRepository`, `EmailLookupRepository` |
-| `service` | `PhoneLookupService`, `EmailLookupService`, `PhoneBatchService`, `PhoneResponseAssembler`, `KeyLock`, `StalenessPolicy` |
-| `controller` | `PhoneLookupController`, `EmailLookupController`, `PhoneBatchController` |
-| `util` | `PhoneNormalizer`, `EmailNormalizer` |
-| `provider` | `ResilientCall`, `MockFailureSimulator`; `provider/phone` and `provider/email` hold the interfaces, response records, mappers, mock providers and resilient wrappers |
-| `exception` | Provider and lookup exceptions, `GlobalExceptionHandler` |
+| `phone` | Phone vertical slice: `api` (`PhoneLookupController`, `PhoneBatchController`, phone and batch DTOs), `application` (`PhoneLookupService`, `PhoneBatchService`, `PhoneResponseAssembler`), `domain` (`PhoneLookup`, `PhoneResult`, `PhoneNormalizer`), `persistence` (`PhoneLookupRepository`), `provider` (`PhoneLookupProvider`, `ProviderPhoneResponse`, `PhoneProviderMapper`, `MockPhoneLookupProvider`, `ResilientPhoneLookupProvider`, plus `twilio/` with `TwilioProxyProperties` and `veriphone/` with `VeriphoneProperties`) |
+| `email` | Email vertical slice: `api` (`EmailLookupController`, email DTOs), `application` (`EmailLookupService`), `domain` (`EmailLookup`, `EmailResult`, `EmailNormalizer`), `persistence` (`EmailLookupRepository`), `provider` (`EmailLookupProvider`, `ProviderEmailResponse`, `EmailProviderMapper`, `MockEmailLookupProvider`, `ResilientEmailLookupProvider`) |
+| `shared` | Cross-cutting building blocks: `api` (`ApiError`, `LookupSource`, `LookupStatus`), `web` (`GlobalExceptionHandler`), `concurrency` (`KeyLock`), `freshness` (`StalenessPolicy`), `resilience` (`ResilientCall`), `provider` (`ProviderQualifiers`, `MockFailureSimulator`, `InvalidLookupException`, `*ProviderException` hierarchy) |
 
 ---
 
