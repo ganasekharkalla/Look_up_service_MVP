@@ -58,9 +58,9 @@ The provider runs only after a database miss or a stale record. Its only job is 
 1. Parse the input with libphonenumber.
 2. Reject numbers that fail validation with HTTP 400 and an `ApiError` body. Do not call the database or the provider.
 3. Normalize a valid number to E.164. That string is the database `_id` and the value sent to the provider.
-4. Read `phone_lookups` by `_id`. A fresh document is returned as-is, with `source=DATABASE`.
-5. When the database has no document, or the document is past the freshness window, call the phone provider. The real provider will call [Twilio Lookup v2](https://www.twilio.com/docs/lookup/v2-api).
-6. Save the provider result to the database, then return it with `source=PROVIDER`.
+4. Read `phone_lookups` by `_id`. When Basic (`checked_at`) and every requested package (`package_checked_at`) are present and within the freshness window (or Basic is fresh and the number is already known to be invalid), return the document with `source=DATABASE`.
+5. Otherwise, call the phone provider requesting only the missing or stale packages in `Fields` (empty `Fields` for a Basic-only refresh). The real provider will call [Twilio Lookup v2](https://www.twilio.com/docs/lookup/v2-api).
+6. Merge the Basic fields and newly fetched packages into the stored document (leaving unfetched packages and their `package_checked_at` entries intact), save, and return it with `source=PROVIDER`.
 7. If the provider fails and an older document exists, return that document with `stale=true`.
 
 libphonenumber supplies the region, the national and E.164 forms, and a number type such as mobile or fixed line. Lookup v2 Basic formatting and validation is free and is returned on every call. Carrier, line type, and the other signals are separate paid packages, selected with the `Fields` query parameter.
@@ -289,11 +289,11 @@ Two collections:
 - `phone_lookups`, keyed by E.164
 - `email_lookups`, keyed by the normalized address
 
-Each collection holds one current document per identity. A fresh document is returned as-is. A missing or stale document is replaced after the provider call succeeds.
+Each collection holds one current document per identity. A fresh document is returned as-is. On a phone lookup, Basic fields and any missing or stale requested packages are fetched and merged into the stored document, preserving unfetched packages and their timestamps; a missing or stale email document is replaced after the provider call succeeds.
 
-Promoted fields are the ones used to filter or decide freshness: the identity, `checked_at`, `packages`, and `valid` or `verdict` plus `score`. The rest of the provider payload stays nested in `result`.
+Promoted fields are the ones used to filter or decide freshness: the identity, `checked_at` (Basic freshness on phone; whole-record freshness on email), `package_checked_at` (per-package freshness map on phone, keyed by Twilio snake_case package name), `packages`, and `valid` or `verdict` plus `score`. Legacy phone documents without a `package_checked_at` entry for a held package fall back to the document's `checked_at` and backfill on the next write. The rest of the provider payload stays nested in `result`.
 
-A record is fresh until a configurable window elapses. Carrier, line type, and mailbox signals change, so a stale record triggers a new provider call. The window is `lookup.staleness-ttl-days` (30 by default) and applies to both channels. If the company database standard is already a relational engine, the same documents can live as two tables with a JSON column for `result` and indexes on the promoted fields. The access pattern stays a key lookup.
+A record (and, on phone, each paid package independently) is fresh until a configurable window elapses. Carrier, line type, and mailbox signals change, so a stale Basic check or stale requested package triggers a provider call for only what is missing or stale. The window is `lookup.staleness-ttl-days` (30 by default) and applies to both channels and all packages. If the company database standard is already a relational engine, the same documents can live as two tables with a JSON column for `result` and indexes on the promoted fields. The access pattern stays a key lookup.
 
 `identity_match` inputs, `pre_fill`, and the email `ip_address` stay out of these collections.
 
@@ -306,6 +306,9 @@ Built from the line-type example above. `is_mobile` is true only when `line_type
   "_id": "+14159929960",
   "channel": "phone",
   "checked_at": "2026-11-17T11:37:00Z",
+  "package_checked_at": {
+    "line_type_intelligence": "2026-11-17T11:37:00Z"
+  },
   "source": "phone-proxy",
   "packages": ["line_type_intelligence"],
   "valid": true,
@@ -454,13 +457,13 @@ EmailLookupResponse EmailLookupService.lookup(EmailLookupRequest request);
 boolean StalenessPolicy.isStale(Instant checkedAt); // uses LookupProperties.stalenessTtlDays and the Clock bean
 
 // provider. Services inject only the interface.
-ProviderPhoneResponse PhoneLookupProvider.lookup(String normalizedNumber);
+ProviderPhoneResponse PhoneLookupProvider.lookup(String normalizedNumber, List<String> fields);
 ProviderEmailResponse EmailLookupProvider.lookup(String normalizedEmail);
 
 // mappers, in provider/
-PhoneLookup PhoneProviderMapper.toEntity(String normalizedNumber, ProviderPhoneResponse response, PhoneLookup existingOrNull);
+PhoneLookup PhoneProviderMapper.toEntity(String normalizedNumber, ProviderPhoneResponse response, PhoneLookup existingOrNull, List<String> fetchedFields);
 EmailLookup EmailProviderMapper.toEntity(String normalizedEmail, ProviderEmailResponse response, EmailLookup existingOrNull);
-// update existingOrNull in place when non-null (keeps createdAt and version); set checkedAt from Clock
+// update existingOrNull in place when non-null (keeps createdAt and version); phone merges fetched/returned packages and updates checkedAt + packageCheckedAt from Clock; email sets checkedAt from Clock
 
 // exceptions, all runtime, in exception/
 ProviderException(String message) / (String message, Throwable cause)   // abstract base
@@ -480,12 +483,13 @@ InvalidLookupException(String message)  // local normalization failed: 400
 
 ### Mapping rules
 
-- Phone entity: `channel=phone`, `source=phone-proxy`, `valid`, and `result.*` copied from the provider response. `url` is never stored.
+- Phone entity: `channel=phone`, `source=phone-proxy`, `valid`, and Basic `result.*` fields are updated on every provider call; `url` is never stored. Packages returned by the provider or listed in `fetchedFields` are merged into `result` and stamped in `packageCheckedAt`, leaving unfetched stored packages and their timestamps untouched (legacy held packages without a map entry are backfilled from the previous `checkedAt` before `checkedAt` advances).
 - Email entity: `channel=email`, `source=email-proxy`, `verdict`, `score`, and `result.local`, `host`, `suggestion` and `checks` copied. Provider `ipAddress` and `source` are never stored.
-- `packages` is `["line_type_intelligence"]` when `lineTypeIntelligence` is non-null, otherwise empty.
-- `mobile` is true only when `lineTypeIntelligence.type` equals `mobile`.
+- `packages` lists the Twilio snake_case names of every package in the merged `result` that carries data (no `error_code`), otherwise empty.
+- `mobile` is updated when `line_type_intelligence` is fetched or returned (true only when `lineTypeIntelligence.type` equals `mobile`); otherwise an existing entity keeps its stored `mobile` value.
 - Response `lineType` and `carrier` come from `result.lineTypeIntelligence.type` and `carrierName`.
-- Both mappers: `checkedAt` comes from `Clock`. Update `existingOrNull` in place.
+- Response `checkedAt` on phone is the oldest timestamp among Basic (`entity.checkedAt`) and each requested package's `packageCheckedAt` (falling back to Basic `checkedAt` for legacy records).
+- Both mappers: timestamps come from `Clock`. Update `existingOrNull` in place.
 
 ### Config
 

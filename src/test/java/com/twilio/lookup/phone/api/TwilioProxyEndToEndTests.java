@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.twilio.lookup.AbstractMongoIntegrationTest;
+import com.twilio.lookup.phone.domain.PhoneLookup;
 import com.twilio.lookup.phone.persistence.PhoneLookupRepository;
 import com.twilio.lookup.phone.provider.PhoneLookupProvider;
 import com.twilio.lookup.phone.provider.ResilientPhoneLookupProvider;
@@ -17,6 +18,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
@@ -113,18 +116,52 @@ class TwilioProxyEndToEndTests extends AbstractMongoIntegrationTest {
 				.andExpect(jsonPath("$.source").value("DATABASE"));
 		assertThat(HITS).hasValue(1);
 
-		// A new package is fetched together with the one already stored, so nothing is lost.
+		// Only the missing package is requested from the proxy; previously stored packages are merged and preserved.
 		postJson("{" + NUMBER_JSON + ",\"fields\":[\"sms_pumping_risk\"]}").andExpect(status().isOk())
 				.andExpect(jsonPath("$.source").value("PROVIDER"))
 				.andExpect(jsonPath("$.mobile").value(true))
+				.andExpect(jsonPath("$.lineType").value("mobile"))
 				.andExpect(jsonPath("$.smsPumpingRisk.carrierRiskCategory").value("low"))
 				.andExpect(jsonPath("$.packages.length()").value(2));
-		assertThat(LAST_BODY.get()).contains("\"fields\":\"line_type_intelligence,sms_pumping_risk\"");
+		assertThat(LAST_BODY.get())
+				.contains("\"fields\":\"sms_pumping_risk\"")
+				.doesNotContain("line_type_intelligence");
 		assertThat(HITS).hasValue(2);
 
 		postJson("{" + NUMBER_JSON + ",\"fields\":[\"sms_pumping_risk\",\"line_type_intelligence\"]}")
 				.andExpect(status().isOk()).andExpect(jsonPath("$.source").value("DATABASE"));
 		assertThat(HITS).hasValue(2);
+	}
+
+	@Test
+	void mixedPackageFreshnessFetchesOnlyStalePackage() throws Exception {
+		// Seed a stored record with both packages, then backdate only sms_pumping_risk past the 30-day TTL.
+		postJson("{" + NUMBER_JSON + ",\"fields\":[\"line_type_intelligence\",\"sms_pumping_risk\"]}")
+				.andExpect(status().isOk());
+		assertThat(HITS).hasValue(1);
+
+		PhoneLookup saved = repository.findById("+14159929960").orElseThrow();
+		Instant originalLtiTime = saved.getPackageCheckedAt().get("line_type_intelligence");
+		Instant staleSmsTime = Instant.now().minus(31, ChronoUnit.DAYS);
+		saved.getPackageCheckedAt().put("sms_pumping_risk", staleSmsTime);
+		repository.save(saved);
+
+		postJson("{" + NUMBER_JSON + ",\"fields\":[\"line_type_intelligence\",\"sms_pumping_risk\"]}")
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.source").value("PROVIDER"))
+				.andExpect(jsonPath("$.mobile").value(true))
+				.andExpect(jsonPath("$.lineType").value("mobile"))
+				.andExpect(jsonPath("$.smsPumpingRisk.carrierRiskCategory").value("low"))
+				.andExpect(jsonPath("$.packages.length()").value(2));
+
+		assertThat(HITS).hasValue(2);
+		assertThat(LAST_BODY.get())
+				.contains("\"fields\":\"sms_pumping_risk\"")
+				.doesNotContain("line_type_intelligence");
+
+		PhoneLookup updated = repository.findById("+14159929960").orElseThrow();
+		assertThat(updated.getPackageCheckedAt().get("line_type_intelligence")).isEqualTo(originalLtiTime);
+		assertThat(updated.getPackageCheckedAt().get("sms_pumping_risk")).isAfter(staleSmsTime);
 	}
 
 	@Test

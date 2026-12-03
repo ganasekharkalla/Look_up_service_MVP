@@ -175,10 +175,27 @@ class PhoneLookupServiceTests {
 	private static final String LINE_TYPE = "line_type_intelligence";
 	private static final String SMS_RISK = "sms_pumping_risk";
 
+	private static ProviderPhoneResponse basicOnlyResponse(boolean valid) {
+		return new ProviderPhoneResponse("1", "US", NUMBER, "(415) 992-9960", valid,
+				valid ? List.of() : List.of("INVALID_LENGTH"), null, null);
+	}
+
+	private static ProviderPhoneResponse smsRiskOnlyResponse() {
+		return new ProviderPhoneResponse("1", "US", NUMBER, "(415) 992-9960", true, List.of(),
+				null, null, null, null, null, null,
+				new ProviderPhoneResponse.SmsPumpingRisk("low", false, null, false, 7, null),
+				null, null);
+	}
+
 	private PhoneLookup storedWithLineType() {
 		PhoneLookup entity = stored();
 		PhoneResult result = new PhoneResult();
-		result.setLineTypeIntelligence(new PhoneResult.LineTypeIntelligence());
+		PhoneResult.LineTypeIntelligence line = new PhoneResult.LineTypeIntelligence();
+		line.setType("mobile");
+		line.setCarrierName("Mock Wireless");
+		result.setLineTypeIntelligence(line);
+		entity.setMobile(true);
+		entity.setPackages(new ArrayList<>(List.of(LINE_TYPE)));
 		entity.setResult(result);
 		return entity;
 	}
@@ -210,20 +227,108 @@ class PhoneLookupServiceTests {
 	}
 
 	@Test
-	void freshRecordMissingARequestedFieldCallsProviderForTheUnion() {
+	void freshRecordMissingARequestedFieldCallsProviderOnlyForMissingField() {
+		Instant lineCheckedAt = Instant.parse("2025-12-15T00:00:00Z");
 		PhoneLookup entity = storedWithLineType();
+		entity.setCheckedAt(lineCheckedAt);
+		entity.getPackageCheckedAt().put(LINE_TYPE, lineCheckedAt);
 		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
-		when(stalenessPolicy.isStale(entity.getCheckedAt())).thenReturn(false);
-		when(provider.lookup(NUMBER, List.of(LINE_TYPE, SMS_RISK))).thenReturn(providerResponse(true));
+		when(stalenessPolicy.isStale(lineCheckedAt)).thenReturn(false);
+		when(provider.lookup(NUMBER, List.of(SMS_RISK))).thenReturn(smsRiskOnlyResponse());
 		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
 
 		PhoneLookupResponse response = service.lookup(
 				new PhoneLookupRequest("(415) 992-9960", "US", List.of(SMS_RISK)));
 
-		// The stored line type is asked for again, so replacing the saved result does not lose it.
 		assertThat(response.source()).isEqualTo(LookupSource.PROVIDER);
-		verify(provider).lookup(NUMBER, List.of(LINE_TYPE, SMS_RISK));
+		assertThat(response.mobile()).isTrue();
+		assertThat(response.lineType()).isEqualTo("mobile");
+		assertThat(response.smsPumpingRisk().carrierRiskCategory()).isEqualTo("low");
+		assertThat(response.packages()).containsExactly(LINE_TYPE, SMS_RISK);
+		assertThat(response.checkedAt()).isEqualTo(NOW);
+		assertThat(entity.getPackageCheckedAt())
+				.containsEntry(LINE_TYPE, lineCheckedAt)
+				.containsEntry(SMS_RISK, NOW);
+		verify(provider).lookup(NUMBER, List.of(SMS_RISK));
 		verify(repository).save(entity);
+	}
+
+	@Test
+	void legacyDocumentBackfillsUnfetchedPackageTimestampOnPartialFetch() {
+		Instant legacyTime = Instant.parse("2025-12-10T00:00:00Z");
+		PhoneLookup entity = storedWithLineType();
+		entity.setCheckedAt(legacyTime);
+		// Legacy document: packageCheckedAt is empty even though line_type_intelligence is stored.
+		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
+		when(stalenessPolicy.isStale(legacyTime)).thenReturn(false);
+		when(provider.lookup(NUMBER, List.of(SMS_RISK))).thenReturn(smsRiskOnlyResponse());
+		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
+
+		service.lookup(new PhoneLookupRequest("(415) 992-9960", "US", List.of(SMS_RISK)));
+
+		assertThat(entity.getCheckedAt()).isEqualTo(NOW);
+		assertThat(entity.getPackageCheckedAt())
+				.containsEntry(LINE_TYPE, legacyTime)
+				.containsEntry(SMS_RISK, NOW);
+	}
+
+	@Test
+	void mixedPackageFreshnessCallsProviderOnlyForStalePackage() {
+		Instant freshTime = Instant.parse("2025-12-20T00:00:00Z");
+		Instant staleTime = Instant.parse("2025-11-01T00:00:00Z");
+		PhoneLookup entity = storedWithLineType();
+		PhoneResult.SmsPumpingRisk oldRisk = new PhoneResult.SmsPumpingRisk();
+		oldRisk.setCarrierRiskCategory("high");
+		entity.getResult().setSmsPumpingRisk(oldRisk);
+		entity.setCheckedAt(freshTime);
+		entity.getPackageCheckedAt().put(LINE_TYPE, freshTime);
+		entity.getPackageCheckedAt().put(SMS_RISK, staleTime);
+
+		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
+		when(stalenessPolicy.isStale(freshTime)).thenReturn(false);
+		when(stalenessPolicy.isStale(staleTime)).thenReturn(true);
+		when(provider.lookup(NUMBER, List.of(SMS_RISK))).thenReturn(smsRiskOnlyResponse());
+		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
+
+		PhoneLookupResponse response = service.lookup(
+				new PhoneLookupRequest("(415) 992-9960", "US", List.of(LINE_TYPE, SMS_RISK)));
+
+		assertThat(response.source()).isEqualTo(LookupSource.PROVIDER);
+		assertThat(response.lineType()).isEqualTo("mobile");
+		assertThat(response.smsPumpingRisk().carrierRiskCategory()).isEqualTo("low");
+		// Oldest among Basic (NOW), LTI (freshTime), SMS (NOW) is freshTime.
+		assertThat(response.checkedAt()).isEqualTo(freshTime);
+		assertThat(entity.getPackageCheckedAt())
+				.containsEntry(LINE_TYPE, freshTime)
+				.containsEntry(SMS_RISK, NOW);
+		verify(provider).lookup(NUMBER, List.of(SMS_RISK));
+	}
+
+	@Test
+	void databaseHitResponseCheckedAtIsOldestRequestedPackage() {
+		Instant ltiTime = Instant.parse("2025-12-10T00:00:00Z");
+		Instant smsTime = Instant.parse("2025-12-25T00:00:00Z");
+		PhoneLookup entity = storedWithLineType();
+		PhoneResult.SmsPumpingRisk risk = new PhoneResult.SmsPumpingRisk();
+		risk.setCarrierRiskCategory("low");
+		entity.getResult().setSmsPumpingRisk(risk);
+		entity.setCheckedAt(smsTime);
+		entity.getPackageCheckedAt().put(LINE_TYPE, ltiTime);
+		entity.getPackageCheckedAt().put(SMS_RISK, smsTime);
+
+		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
+		when(stalenessPolicy.isStale(any())).thenReturn(false);
+
+		PhoneLookupResponse both = service.lookup(
+				new PhoneLookupRequest("(415) 992-9960", "US", List.of(LINE_TYPE, SMS_RISK)));
+		PhoneLookupResponse smsOnly = service.lookup(
+				new PhoneLookupRequest("(415) 992-9960", "US", List.of(SMS_RISK)));
+		PhoneLookupResponse basicOnly = service.lookup(REQUEST);
+
+		assertThat(both.checkedAt()).isEqualTo(ltiTime);
+		assertThat(smsOnly.checkedAt()).isEqualTo(smsTime);
+		assertThat(basicOnly.checkedAt()).isEqualTo(smsTime);
+		verifyNoInteractions(provider);
 	}
 
 	@Test
@@ -259,16 +364,54 @@ class PhoneLookupServiceTests {
 	}
 
 	@Test
-	void staleRecordRefreshAlsoKeepsItsStoredPackages() {
-		PhoneLookup entity = storedWithLineType();
+	void erroredPackageIsRefetchedOnceItsOwnTimestampExpires() {
+		Instant freshBasic = Instant.parse("2025-12-25T00:00:00Z");
+		Instant staleError = Instant.parse("2025-11-01T00:00:00Z");
+		PhoneLookup entity = stored();
+		entity.setCheckedAt(freshBasic);
+		PhoneResult result = new PhoneResult();
+		PhoneResult.SmsPumpingRisk risk = new PhoneResult.SmsPumpingRisk();
+		risk.setErrorCode(60607);
+		result.setSmsPumpingRisk(risk);
+		entity.setResult(result);
+		entity.getPackageCheckedAt().put(SMS_RISK, staleError);
+
 		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
-		when(stalenessPolicy.isStale(any())).thenReturn(true);
-		when(provider.lookup(NUMBER, List.of(LINE_TYPE))).thenReturn(providerResponse(true));
+		when(stalenessPolicy.isStale(freshBasic)).thenReturn(false);
+		when(stalenessPolicy.isStale(staleError)).thenReturn(true);
+		when(provider.lookup(NUMBER, List.of(SMS_RISK))).thenReturn(smsRiskOnlyResponse());
 		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
 
-		service.lookup(REQUEST);
+		PhoneLookupResponse response = service.lookup(
+				new PhoneLookupRequest("(415) 992-9960", "US", List.of(SMS_RISK)));
 
-		verify(provider).lookup(NUMBER, List.of(LINE_TYPE));
+		assertThat(response.source()).isEqualTo(LookupSource.PROVIDER);
+		assertThat(response.smsPumpingRisk().carrierRiskCategory()).isEqualTo("low");
+		assertThat(entity.getPackageCheckedAt()).containsEntry(SMS_RISK, NOW);
+		verify(provider).lookup(NUMBER, List.of(SMS_RISK));
+	}
+
+	@Test
+	void staleBasicRefreshDoesNotRefetchStoredPackagesAndPreservesThem() {
+		Instant oldBasic = Instant.parse("2025-11-01T00:00:00Z");
+		Instant freshLti = Instant.parse("2025-12-20T00:00:00Z");
+		PhoneLookup entity = storedWithLineType();
+		entity.setCheckedAt(oldBasic);
+		entity.getPackageCheckedAt().put(LINE_TYPE, freshLti);
+		when(repository.findById(NUMBER)).thenReturn(Optional.of(entity));
+		when(stalenessPolicy.isStale(oldBasic)).thenReturn(true);
+		when(provider.lookup(NUMBER, List.of())).thenReturn(basicOnlyResponse(true));
+		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
+
+		PhoneLookupResponse response = service.lookup(REQUEST);
+
+		assertThat(response.source()).isEqualTo(LookupSource.PROVIDER);
+		assertThat(response.checkedAt()).isEqualTo(NOW);
+		assertThat(response.mobile()).isTrue();
+		assertThat(response.lineType()).isEqualTo("mobile");
+		assertThat(response.packages()).containsExactly(LINE_TYPE);
+		assertThat(entity.getPackageCheckedAt()).containsEntry(LINE_TYPE, freshLti);
+		verify(provider).lookup(NUMBER, List.of());
 	}
 
 	@Test

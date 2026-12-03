@@ -27,7 +27,7 @@ Test: `PhoneProviderMapperTests.packageReturnedWithErrorCodeIsStoredButNotListed
 
 ## Effect on freshness
 
-The record is stored like any other provider result, so an errored package stays in the database for the whole staleness window (`lookup.staleness-ttl-days`, 30 by default). A later request for the same number does not retry that package until the record goes stale. If the error was temporary, a client has to wait for the window to expire, or the record must be cleared, before the package is requested again.
+An errored package object is stored and timestamped in `packageCheckedAt` like any other fetched package, so it stays held for that package's staleness window (`lookup.staleness-ttl-days`, 30 by default). A later request for the same number does not retry that package until its own `packageCheckedAt` entry goes stale, even if Basic or another package is refreshed earlier. If the error was temporary, a client has to wait for that package's window to expire, or the record must be cleared, before the package is requested again.
 
 ## How to verify
 

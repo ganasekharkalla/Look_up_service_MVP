@@ -2,7 +2,9 @@ package com.twilio.lookup.phone.domain;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.LastModifiedDate;
@@ -19,7 +21,10 @@ public class PhoneLookup {
 	@Id
 	private String id;
 	private String channel;
+	/** When Basic formatting and validation were last fetched from the provider. */
 	private Instant checkedAt;
+	/** Per-package freshness timestamps keyed by Twilio's snake_case package name. */
+	private Map<String, Instant> packageCheckedAt = new LinkedHashMap<>();
 	private String source;
 	private List<String> packages = new ArrayList<>();
 	/** Null when the provider did not say whether the number is valid. */
@@ -59,6 +64,28 @@ public class PhoneLookup {
 
 	public void setCheckedAt(Instant checkedAt) {
 		this.checkedAt = checkedAt;
+	}
+
+	public Map<String, Instant> getPackageCheckedAt() {
+		return packageCheckedAt;
+	}
+
+	public void setPackageCheckedAt(Map<String, Instant> packageCheckedAt) {
+		this.packageCheckedAt = packageCheckedAt != null ? packageCheckedAt : new LinkedHashMap<>();
+	}
+
+	/**
+	 * When {@code packageName} was last fetched, falling back to the document's Basic {@code checkedAt} for legacy
+	 * documents written before per-package timestamps existed.
+	 */
+	public Instant checkedAtFor(String packageName) {
+		if (packageCheckedAt != null) {
+			Instant pkgTime = packageCheckedAt.get(packageName);
+			if (pkgTime != null) {
+				return pkgTime;
+			}
+		}
+		return checkedAt;
 	}
 
 	public String getSource() {
