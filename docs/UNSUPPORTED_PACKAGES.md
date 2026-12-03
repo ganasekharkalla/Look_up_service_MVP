@@ -17,7 +17,7 @@ We assume an unsupported package comes back inside a successful response, as a p
 
 ## How this service handles it
 
-Implemented in `PhoneProviderMapper` (`src/main/java/com/twilio/lookup/provider/phone/PhoneProviderMapper.java`):
+Implemented in `PhoneProviderMapper` (`src/main/java/com/twilio/lookup/phone/provider/PhoneProviderMapper.java`):
 
 - **Stored:** the package object is stored with its `error_code`, so the error is visible in the database.
 - **Listed:** the package name is added to `packages` only when its `error_code` is null or blank. A package with an error is not listed, so `packages` contains only packages that returned data.
