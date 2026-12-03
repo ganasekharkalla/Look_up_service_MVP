@@ -24,4 +24,9 @@ public class ResilientEmailLookupProvider implements EmailLookupProvider {
 	public ProviderEmailResponse lookup(String normalizedEmail) {
 		return resilientCall.execute(() -> delegate.lookup(normalizedEmail));
 	}
+
+	@Override
+	public String name() {
+		return delegate.name();
+	}
 }

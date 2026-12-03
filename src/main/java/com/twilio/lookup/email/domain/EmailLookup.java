@@ -16,8 +16,8 @@ public class EmailLookup {
 
 	@Id
 	private String id;
-	private String channel;
 	private Instant checkedAt;
+	/** Provider that produced the stored result, for example {@code mock}. */
 	private String source;
 	private String verdict;
 	private double score;
@@ -39,14 +39,6 @@ public class EmailLookup {
 
 	public void setId(String id) {
 		this.id = id;
-	}
-
-	public String getChannel() {
-		return channel;
-	}
-
-	public void setChannel(String channel) {
-		this.channel = channel;
 	}
 
 	public Instant getCheckedAt() {

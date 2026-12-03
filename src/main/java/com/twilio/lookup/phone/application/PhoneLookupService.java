@@ -82,7 +82,9 @@ public class PhoneLookupService {
 			List<String> requestedFields) {
 		try {
 			ProviderPhoneResponse response = provider.lookup(number, fieldsToFetch);
-			PhoneLookup saved = repository.save(mapper.toEntity(number, response, existing, fieldsToFetch));
+			PhoneLookup entity = mapper.toEntity(number, response, existing, fieldsToFetch);
+			entity.setSource(provider.name());
+			PhoneLookup saved = repository.save(entity);
 			return PhoneResponseAssembler.toResponse(saved, LookupSource.PROVIDER, false, requestedFields);
 		}
 		catch (ProviderException ex) {

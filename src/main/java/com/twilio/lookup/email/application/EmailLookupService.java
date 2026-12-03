@@ -58,7 +58,9 @@ public class EmailLookupService {
 		}
 		try {
 			ProviderEmailResponse response = provider.lookup(email);
-			EmailLookup saved = repository.save(mapper.toEntity(email, response, existing));
+			EmailLookup entity = mapper.toEntity(email, response, existing);
+			entity.setSource(provider.name());
+			EmailLookup saved = repository.save(entity);
 			return toResponse(saved, LookupSource.PROVIDER, false);
 		}
 		catch (ProviderException ex) {

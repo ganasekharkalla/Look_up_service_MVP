@@ -304,12 +304,11 @@ Built from the line-type example above. `is_mobile` is true only when `line_type
 ```json
 {
   "_id": "+14159929960",
-  "channel": "phone",
   "checked_at": "2026-11-17T11:37:00Z",
   "package_checked_at": {
     "line_type_intelligence": "2026-11-17T11:37:00Z"
   },
-  "source": "phone-proxy",
+  "source": "twilio-proxy",
   "packages": ["line_type_intelligence"],
   "valid": true,
   "is_mobile": false,
@@ -336,9 +335,8 @@ Built from the documented SendGrid response. The key is the normalized address.
 ```json
 {
   "_id": "cedric@fogowl.com",
-  "channel": "email",
   "checked_at": "2026-11-17T11:40:00Z",
-  "source": "signup",
+  "source": "mock",
   "verdict": "Valid",
   "score": 0.85021,
   "result": {
@@ -483,8 +481,8 @@ InvalidLookupException(String message)  // local normalization failed: 400
 
 ### Mapping rules
 
-- Phone entity: `channel=phone`, `source=phone-proxy`, `valid`, and Basic `result.*` fields are updated on every provider call; `url` is never stored. Packages returned by the provider or listed in `fetchedFields` are merged into `result` and stamped in `packageCheckedAt`, leaving unfetched stored packages and their timestamps untouched (legacy held packages without a map entry are backfilled from the previous `checkedAt` before `checkedAt` advances).
-- Email entity: `channel=email`, `source=email-proxy`, `verdict`, `score`, and `result.local`, `host`, `suggestion` and `checks` copied. Provider `ipAddress` and `source` are never stored.
+- Phone entity: `source` is the name of the provider that produced the result (`twilio-proxy`, `veriphone` or `mock`), set by `PhoneLookupService` after mapping; there is no `channel` field. `valid`, and Basic `result.*` fields are updated on every provider call; `url` is never stored. Packages returned by the provider or listed in `fetchedFields` are merged into `result` and stamped in `packageCheckedAt`, leaving unfetched stored packages and their timestamps untouched (legacy held packages without a map entry are backfilled from the previous `checkedAt` before `checkedAt` advances).
+- Email entity: `source` is the name of the provider that produced the result (currently `mock`), set by `EmailLookupService` after mapping; there is no `channel` field. `verdict`, `score`, and `result.local`, `host`, `suggestion` and `checks` copied. Provider `ipAddress` and `source` are never stored.
 - `packages` lists the Twilio snake_case names of every package in the merged `result` that carries data (no `error_code`), otherwise empty.
 - `mobile` is updated when `line_type_intelligence` is fetched or returned (true only when `lineTypeIntelligence.type` equals `mobile`); otherwise an existing entity keeps its stored `mobile` value.
 - Response `lineType` and `carrier` come from `result.lineTypeIntelligence.type` and `carrierName`.

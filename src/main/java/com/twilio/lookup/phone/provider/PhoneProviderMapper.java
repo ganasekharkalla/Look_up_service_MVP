@@ -84,8 +84,6 @@ public class PhoneProviderMapper {
 				fetched.contains("phone_number_quality_score"), now, packageCheckedAt, result::setPhoneNumberQualityScore);
 
 		entity.setId(normalizedNumber);
-		entity.setChannel("phone");
-		entity.setSource("phone-proxy");
 		entity.setCheckedAt(now);
 		entity.setPackageCheckedAt(packageCheckedAt);
 		entity.setValid(response.valid());

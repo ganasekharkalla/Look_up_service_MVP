@@ -33,8 +33,7 @@ class PhoneLookupRepositoryTests extends AbstractMongoIntegrationTest {
 		PhoneLookup found = repository.findById(NUMBER).orElseThrow();
 
 		assertThat(found.getId()).isEqualTo(NUMBER);
-		assertThat(found.getChannel()).isEqualTo("phone");
-		assertThat(found.getSource()).isEqualTo("phone-proxy");
+		assertThat(found.getSource()).isEqualTo("twilio-proxy");
 		assertThat(found.getCheckedAt()).isEqualTo(checkedAt);
 		assertThat(found.getPackages()).containsExactly("line_type_intelligence");
 		assertThat(found.isValid()).isTrue();
@@ -183,8 +182,7 @@ class PhoneLookupRepositoryTests extends AbstractMongoIntegrationTest {
 
 		PhoneLookup lookup = new PhoneLookup();
 		lookup.setId(NUMBER);
-		lookup.setChannel("phone");
-		lookup.setSource("phone-proxy");
+		lookup.setSource("twilio-proxy");
 		lookup.setCheckedAt(checkedAt);
 		lookup.setPackages(List.of("line_type_intelligence"));
 		lookup.setValid(true);

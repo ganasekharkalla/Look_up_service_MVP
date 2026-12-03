@@ -20,4 +20,10 @@ public interface PhoneLookupProvider {
 	default ProviderPhoneResponse lookup(String normalizedNumber) {
 		return lookup(normalizedNumber, List.of());
 	}
+
+	/**
+	 * Name of the data source, stored as {@code source} on each phone record: {@code twilio-proxy}, {@code veriphone}
+	 * or {@code mock}.
+	 */
+	String name();
 }

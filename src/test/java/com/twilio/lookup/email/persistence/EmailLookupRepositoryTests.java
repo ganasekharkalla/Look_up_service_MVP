@@ -31,8 +31,7 @@ class EmailLookupRepositoryTests extends AbstractMongoIntegrationTest {
 		EmailLookup found = repository.findById(EMAIL).orElseThrow();
 
 		assertThat(found.getId()).isEqualTo(EMAIL);
-		assertThat(found.getChannel()).isEqualTo("email");
-		assertThat(found.getSource()).isEqualTo("email-proxy");
+		assertThat(found.getSource()).isEqualTo("mock");
 		assertThat(found.getCheckedAt()).isEqualTo(checkedAt);
 		assertThat(found.getVerdict()).isEqualTo("Valid");
 		assertThat(found.getScore()).isEqualTo(0.85021);
@@ -111,8 +110,7 @@ class EmailLookupRepositoryTests extends AbstractMongoIntegrationTest {
 
 		EmailLookup lookup = new EmailLookup();
 		lookup.setId(EMAIL);
-		lookup.setChannel("email");
-		lookup.setSource("email-proxy");
+		lookup.setSource("mock");
 		lookup.setCheckedAt(checkedAt);
 		lookup.setVerdict("Valid");
 		lookup.setScore(0.85021);

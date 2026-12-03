@@ -23,8 +23,6 @@ public class EmailProviderMapper {
 	public EmailLookup toEntity(String normalizedEmail, ProviderEmailResponse response, EmailLookup existingOrNull) {
 		EmailLookup entity = existingOrNull != null ? existingOrNull : new EmailLookup();
 		entity.setId(normalizedEmail);
-		entity.setChannel("email");
-		entity.setSource("email-proxy");
 		entity.setCheckedAt(clock.instant());
 		entity.setVerdict(response.verdict());
 		entity.setScore(response.score());

@@ -3,6 +3,7 @@ package com.twilio.lookup.phone.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -104,6 +105,7 @@ class PhoneLookupServiceTests {
 	void missCallsProviderAndSaves() {
 		when(repository.findById(NUMBER)).thenReturn(Optional.empty());
 		when(provider.lookup(eq(NUMBER), anyList())).thenReturn(providerResponse(true));
+		when(provider.name()).thenReturn("twilio-proxy");
 		when(repository.save(any(PhoneLookup.class))).thenAnswer(inv -> inv.getArgument(0));
 
 		PhoneLookupResponse response = service.lookup(REQUEST);
@@ -116,7 +118,7 @@ class PhoneLookupServiceTests {
 		assertThat(response.mobile()).isTrue();
 		assertThat(response.packages()).containsExactly("line_type_intelligence");
 		assertThat(response.checkedAt()).isEqualTo(NOW);
-		verify(repository).save(any(PhoneLookup.class));
+		verify(repository).save(argThat(saved -> "twilio-proxy".equals(saved.getSource())));
 	}
 
 	@Test

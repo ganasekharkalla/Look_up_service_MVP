@@ -27,8 +27,6 @@ class EmailProviderMapperTests {
 		EmailLookup entity = mapper.toEntity("a@b.com", response(), null);
 
 		assertThat(entity.getId()).isEqualTo("a@b.com");
-		assertThat(entity.getChannel()).isEqualTo("email");
-		assertThat(entity.getSource()).isEqualTo("email-proxy");
 		assertThat(entity.getCheckedAt()).isEqualTo(NOW);
 		assertThat(entity.getVerdict()).isEqualTo("Risky");
 		assertThat(entity.getScore()).isEqualTo(0.45);

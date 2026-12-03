@@ -37,6 +37,11 @@ public class MockPhoneLookupProvider implements PhoneLookupProvider {
 	 * Only the packages named in {@code fields} are filled in. Every other package stays null, as it does from the proxy.
 	 */
 	@Override
+	public String name() {
+		return "mock";
+	}
+
+	@Override
 	public ProviderPhoneResponse lookup(String normalizedNumber, List<String> fields) {
 		simulator.simulate();
 		String url = "https://lookups.twilio.com/v2/PhoneNumbers/" + normalizedNumber;

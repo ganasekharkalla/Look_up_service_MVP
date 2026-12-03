@@ -47,6 +47,11 @@ public class VeriphonePhoneLookupProvider implements PhoneLookupProvider {
 		this.mapper = mapper;
 	}
 
+	@Override
+	public String name() {
+		return "veriphone";
+	}
+
 	/** Veriphone has no paid data packages, so the requested {@code fields} are ignored. */
 	@Override
 	public ProviderPhoneResponse lookup(String normalizedNumber, List<String> fields) {

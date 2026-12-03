@@ -10,4 +10,7 @@ public interface EmailLookupProvider {
 	 * @throws com.twilio.lookup.shared.provider.PermanentProviderException for failures that retrying cannot fix
 	 */
 	ProviderEmailResponse lookup(String normalizedEmail);
+
+	/** Name of the data source, stored as {@code source} on each email record, for example {@code mock}. */
+	String name();
 }

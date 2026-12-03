@@ -68,6 +68,11 @@ public class TwilioProxyPhoneLookupProvider implements PhoneLookupProvider {
 	}
 
 	@Override
+	public String name() {
+		return "twilio-proxy";
+	}
+
+	@Override
 	public ProviderPhoneResponse lookup(String normalizedNumber, List<String> fields) {
 		String fieldsParam = (fields == null || fields.isEmpty()) ? null : String.join(",", new TreeSet<>(fields));
 		ProxyRequest body = new ProxyRequest(normalizedNumber, fieldsParam, useCache);

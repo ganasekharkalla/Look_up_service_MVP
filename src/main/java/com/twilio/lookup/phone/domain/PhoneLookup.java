@@ -20,11 +20,11 @@ public class PhoneLookup {
 
 	@Id
 	private String id;
-	private String channel;
 	/** When Basic formatting and validation were last fetched from the provider. */
 	private Instant checkedAt;
 	/** Per-package freshness timestamps keyed by Twilio's snake_case package name. */
 	private Map<String, Instant> packageCheckedAt = new LinkedHashMap<>();
+	/** Provider that produced the stored result: {@code twilio-proxy}, {@code veriphone} or {@code mock}. */
 	private String source;
 	private List<String> packages = new ArrayList<>();
 	/** Null when the provider did not say whether the number is valid. */
@@ -48,14 +48,6 @@ public class PhoneLookup {
 
 	public void setId(String id) {
 		this.id = id;
-	}
-
-	public String getChannel() {
-		return channel;
-	}
-
-	public void setChannel(String channel) {
-		this.channel = channel;
 	}
 
 	public Instant getCheckedAt() {

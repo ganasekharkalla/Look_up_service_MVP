@@ -26,6 +26,11 @@ public class MockEmailLookupProvider implements EmailLookupProvider {
 	}
 
 	@Override
+	public String name() {
+		return "mock";
+	}
+
+	@Override
 	public ProviderEmailResponse lookup(String normalizedEmail) {
 		simulator.simulate();
 		int at = normalizedEmail.indexOf('@');

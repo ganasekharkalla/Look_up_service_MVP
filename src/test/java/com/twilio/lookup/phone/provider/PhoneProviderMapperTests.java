@@ -25,8 +25,6 @@ class PhoneProviderMapperTests {
 		PhoneLookup entity = mapper.toEntity("+14159929960", response("mobile"), null);
 
 		assertThat(entity.getId()).isEqualTo("+14159929960");
-		assertThat(entity.getChannel()).isEqualTo("phone");
-		assertThat(entity.getSource()).isEqualTo("phone-proxy");
 		assertThat(entity.getCheckedAt()).isEqualTo(NOW);
 		assertThat(entity.isValid()).isTrue();
 		assertThat(entity.isMobile()).isTrue();

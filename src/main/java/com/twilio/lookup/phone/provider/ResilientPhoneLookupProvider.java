@@ -25,4 +25,9 @@ public class ResilientPhoneLookupProvider implements PhoneLookupProvider {
 	public ProviderPhoneResponse lookup(String normalizedNumber, List<String> fields) {
 		return resilientCall.execute(() -> delegate.lookup(normalizedNumber, fields));
 	}
+
+	@Override
+	public String name() {
+		return delegate.name();
+	}
 }
