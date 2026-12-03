@@ -5,6 +5,7 @@ import com.twilio.lookup.phone.domain.PhoneLookup;
 import com.twilio.lookup.phone.domain.PhoneResult;
 import com.twilio.lookup.shared.api.LookupSource;
 import com.twilio.lookup.shared.api.LookupStatus;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,6 +17,11 @@ final class PhoneResponseAssembler {
 	}
 
 	static PhoneLookupResponse toResponse(PhoneLookup entity, LookupSource source, boolean stale) {
+		return toResponse(entity, source, stale, List.of());
+	}
+
+	static PhoneLookupResponse toResponse(PhoneLookup entity, LookupSource source, boolean stale,
+			List<String> requestedFields) {
 		PhoneResult result = entity.getResult() != null ? entity.getResult() : new PhoneResult();
 		PhoneResult.LineTypeIntelligence line = result.getLineTypeIntelligence();
 		Boolean valid = entity.isValid();
@@ -42,7 +48,25 @@ final class PhoneResponseAssembler {
 				smsPumpingRisk(result.getSmsPumpingRisk()),
 				result.getPhoneNumberQualityScore() != null ? new LinkedHashMap<>(result.getPhoneNumberQualityScore()) : null,
 				stale,
-				entity.getCheckedAt());
+				effectiveCheckedAt(entity, requestedFields));
+	}
+
+	/**
+	 * Oldest timestamp among Basic ({@code entity.checkedAt}) and each requested package used in this answer. For a
+	 * Basic lookup (no requested fields), this is {@code entity.checkedAt}.
+	 */
+	private static Instant effectiveCheckedAt(PhoneLookup entity, List<String> requestedFields) {
+		Instant oldest = entity.getCheckedAt();
+		if (requestedFields == null || requestedFields.isEmpty()) {
+			return oldest;
+		}
+		for (String field : requestedFields) {
+			Instant pkgCheckedAt = entity.checkedAtFor(field);
+			if (pkgCheckedAt != null && (oldest == null || pkgCheckedAt.isBefore(oldest))) {
+				oldest = pkgCheckedAt;
+			}
+		}
+		return oldest;
 	}
 
 	private static PhoneLookupResponse.LineTypeIntelligence lineType(PhoneResult.LineTypeIntelligence e) {

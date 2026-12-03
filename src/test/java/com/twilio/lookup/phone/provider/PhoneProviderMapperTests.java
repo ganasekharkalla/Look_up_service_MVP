@@ -31,6 +31,7 @@ class PhoneProviderMapperTests {
 		assertThat(entity.isValid()).isTrue();
 		assertThat(entity.isMobile()).isTrue();
 		assertThat(entity.getPackages()).containsExactly("line_type_intelligence");
+		assertThat(entity.getPackageCheckedAt()).containsEntry("line_type_intelligence", NOW);
 		assertThat(entity.getResult().getCountryCode()).isEqualTo("US");
 		assertThat(entity.getResult().getNationalFormat()).isEqualTo("(415) 992-9960");
 		assertThat(entity.getResult().getLineTypeIntelligence().getCarrierName()).isEqualTo("Mock Wireless");
@@ -81,6 +82,71 @@ class PhoneProviderMapperTests {
 		assertThat(entity.getResult().getLineStatus().getErrorCode()).isEqualTo(60607);
 		assertThat(entity.getResult().getCallerName().getErrorCode()).isEqualTo(60607);
 		assertThat(entity.getResult().getReassignedNumber().getErrorCode()).isEqualTo("60607");
+		assertThat(entity.getPackageCheckedAt())
+				.containsEntry("line_type_intelligence", NOW)
+				.containsEntry("line_status", NOW)
+				.containsEntry("caller_name", NOW)
+				.containsEntry("reassigned_number", NOW);
+	}
+
+	@Test
+	void mergePreservesUnfetchedPackagesTimestampsAndMobile() {
+		Instant earlier = Instant.parse("2025-12-15T00:00:00Z");
+		PhoneProviderMapper earlierMapper = new PhoneProviderMapper(Clock.fixed(earlier, ZoneOffset.UTC));
+		PhoneLookup existing = earlierMapper.toEntity("+14159929960", response("mobile"), null,
+				List.of("line_type_intelligence"));
+
+		ProviderPhoneResponse smsOnly = new ProviderPhoneResponse("1", "US", "+14159929960", "(415) 992-9960", true,
+				List.of(), null, null, null, null, null, null,
+				new ProviderPhoneResponse.SmsPumpingRisk("low", false, null, false, 7, null),
+				null, "https://example/url");
+
+		PhoneLookup merged = mapper.toEntity("+14159929960", smsOnly, existing, List.of("sms_pumping_risk"));
+
+		assertThat(merged).isSameAs(existing);
+		assertThat(merged.getCheckedAt()).isEqualTo(NOW);
+		assertThat(merged.isMobile()).isTrue();
+		assertThat(merged.getResult().getLineTypeIntelligence().getCarrierName()).isEqualTo("Mock Wireless");
+		assertThat(merged.getResult().getSmsPumpingRisk().getSmsPumpingRiskScore()).isEqualTo(7);
+		assertThat(merged.getPackages()).containsExactly("line_type_intelligence", "sms_pumping_risk");
+		assertThat(merged.getPackageCheckedAt())
+				.containsEntry("line_type_intelligence", earlier)
+				.containsEntry("sms_pumping_risk", NOW);
+	}
+
+	@Test
+	void mergeClearsFetchedPackageWhenProviderReturnsNull() {
+		Instant earlier = Instant.parse("2025-12-15T00:00:00Z");
+		PhoneProviderMapper earlierMapper = new PhoneProviderMapper(Clock.fixed(earlier, ZoneOffset.UTC));
+		PhoneLookup existing = earlierMapper.toEntity("+14159929960", response("mobile"), null,
+				List.of("line_type_intelligence"));
+
+		PhoneLookup merged = mapper.toEntity("+14159929960", response(null), existing, List.of("line_type_intelligence"));
+
+		assertThat(merged.getResult().getLineTypeIntelligence()).isNull();
+		assertThat(merged.isMobile()).isFalse();
+		assertThat(merged.getPackages()).isEmpty();
+		assertThat(merged.getPackageCheckedAt()).doesNotContainKey("line_type_intelligence");
+	}
+
+	@Test
+	void mergeBackfillsLegacyPackageTimestampBeforeAdvancingCheckedAt() {
+		Instant legacyTime = Instant.parse("2025-12-10T00:00:00Z");
+		PhoneLookup legacy = new PhoneProviderMapper(Clock.fixed(legacyTime, ZoneOffset.UTC))
+				.toEntity("+14159929960", response("mobile"), null, List.of("line_type_intelligence"));
+		legacy.getPackageCheckedAt().clear();
+
+		ProviderPhoneResponse smsOnly = new ProviderPhoneResponse("1", "US", "+14159929960", "(415) 992-9960", true,
+				List.of(), null, null, null, null, null, null,
+				new ProviderPhoneResponse.SmsPumpingRisk("low", false, null, false, 7, null),
+				null, "https://example/url");
+
+		PhoneLookup merged = mapper.toEntity("+14159929960", smsOnly, legacy, List.of("sms_pumping_risk"));
+
+		assertThat(merged.getCheckedAt()).isEqualTo(NOW);
+		assertThat(merged.getPackageCheckedAt())
+				.containsEntry("line_type_intelligence", legacyTime)
+				.containsEntry("sms_pumping_risk", NOW);
 	}
 
 	@Test
